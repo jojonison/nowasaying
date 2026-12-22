@@ -1,7 +1,9 @@
 use app::games::cards::{Card, standard_deck};
 use app::games::tongits::{
-    MeldKind, SeatSnapshot, TongitsPhase, TurnPhase, apply_discard, apply_draw_stock, apply_expose_meld, apply_forfeit,
-    apply_pickup_discard, apply_sapaw, apply_skip, deadwood_value, deal_tongits, select_tongits_players, validate_meld,
+    FightResponse, MeldKind, SeatSnapshot, TongitsError, TongitsPhase, TurnPhase, apply_call_fight, apply_discard,
+    apply_draw_stock, apply_expose_meld, apply_fight_response, apply_forfeit, apply_pickup_discard, apply_sapaw,
+    apply_skip, deadwood_value, deal_next_hand, deal_tongits, evaluate_secret_melds, select_tongits_players,
+    validate_meld,
 };
 use app::models::SeatStatus;
 
@@ -283,4 +285,294 @@ fn selects_winner_as_dealer_and_rotates_waiting_spectators_in() {
     let (m3, d3) = select_tongits_players(&[1, 2, 3], Some(&[1, 2, 3]), Some(3), 3);
     assert_eq!(m3, vec![1, 2, 3]);
     assert_eq!(d3, 2);
+}
+
+#[test]
+fn optimal_secret_meld_solver_splits_four_card_run_to_free_card_for_set() {
+    // Run 4H-5H-6H-7H overlaps Set 7H-7S-7C.
+    // Greedy taking 4H-5H-6H-7H leaves 7S+7C = 14 deadwood.
+    // Optimal splits off 7H: Run 4H-5H-6H + Set 7H-7S-7C = 0 deadwood!
+    let eval = evaluate_secret_melds(&cards(&["4H", "5H", "6H", "7H", "7S", "7C"]));
+    assert_eq!(eval.deadwood, 0);
+    assert!(eval.deadwood_cards.is_empty());
+    assert_eq!(eval.secret_melds.len(), 2);
+}
+
+#[test]
+fn optimal_secret_meld_solver_splits_four_card_set_to_free_card_for_run() {
+    // Set 9C-9D-9H-9S overlaps Run 9S-10S-JS.
+    // Greedy taking 9C-9D-9H-9S leaves 10S+JS = 20 deadwood.
+    // Optimal splits off 9S: Set 9C-9D-9H + Run 9S-10S-JS = 0 deadwood!
+    let eval = evaluate_secret_melds(&cards(&["9C", "9D", "9H", "9S", "10S", "JS"]));
+    assert_eq!(eval.deadwood, 0);
+    assert!(eval.deadwood_cards.is_empty());
+    assert_eq!(eval.secret_melds.len(), 2);
+}
+
+#[test]
+fn optimal_secret_meld_solver_minimizes_deadwood_across_competing_overlaps() {
+    // 7H-8H-9H-10H-JH overlaps with 10C-10D-10H (and extra KD = 10 deadwood).
+    // Taking Run 7H-8H-9H + Set 10C-10D-10H leaves JH + KD = 20.
+    // Taking Run 7H-8H-9H-10H-JH leaves 10C + 10D + KD = 30.
+    // Taking Run 7H-8H-9H-10H leaves 10C + 10D + JH + KD = 40.
+    let eval = evaluate_secret_melds(&cards(&["7H", "8H", "9H", "10H", "JH", "10C", "10D", "KD"]));
+    assert_eq!(eval.deadwood, 20);
+    assert_eq!(eval.deadwood_cards.len(), 2);
+    assert!(eval.deadwood_cards.contains(&c("JH")));
+    assert!(eval.deadwood_cards.contains(&c("KD")));
+    assert_eq!(eval.secret_melds.len(), 2);
+
+    // 13-card complex competing hand:
+    // Run 3D-4D-5D-6D (3+4+5+6=18) vs Set 3C-3S-3D (9) & Run 4D-5D-6D (15) -> 3+3+3 + 4+5+6 = 24
+    // Set 6C-6S-6H-6D + 7D-8D -> splitting 6D for 6D-7D-8D saves 15 vs leaving 15, AND 6C-6S-6H still saves 18!
+    // Leftover AC (1) + KH (10) = 11 total deadwood!
+    let eval_13 = evaluate_secret_melds(&cards(&[
+        "3C", "3S", "3D", "4D", "5D", "6C", "6S", "6H", "6D", "7D", "8D", "AC", "KH",
+    ]));
+    assert_eq!(eval_13.deadwood, 11);
+    assert_eq!(eval_13.secret_melds.len(), 3);
+    assert_eq!(eval_13.deadwood_cards, cards(&["AC", "KH"]));
+}
+
+#[test]
+fn optimal_secret_meld_solver_enforces_ace_low_only_and_handles_empty_or_unmelded() {
+    // A-2-3 is a valid Secret Meld (0 deadwood).
+    let ace_low = evaluate_secret_melds(&cards(&["AS", "2S", "3S"]));
+    assert_eq!(ace_low.deadwood, 0);
+    assert_eq!(ace_low.secret_melds.len(), 1);
+    assert_eq!(ace_low.secret_melds[0].kind, MeldKind::Run);
+
+    // Q-K-A is NOT valid (deadwood = 10 + 10 + 1 = 21).
+    let ace_high = evaluate_secret_melds(&cards(&["QS", "KS", "AS"]));
+    assert_eq!(ace_high.deadwood, 21);
+    assert!(ace_high.secret_melds.is_empty());
+    assert_eq!(ace_high.deadwood_cards.len(), 3);
+
+    // Empty hand.
+    let empty = evaluate_secret_melds(&[]);
+    assert_eq!(empty.deadwood, 0);
+    assert!(empty.secret_melds.is_empty());
+    assert!(empty.deadwood_cards.is_empty());
+
+    // Competing Ace-low run vs Ace-set: AS-2S-3S vs AS-AC-AD.
+    // Taking AS-2S-3S (6) leaves AC+AD = 2 deadwood.
+    // Taking AS-AC-AD (3) leaves 2S+3S = 5 deadwood.
+    // Optimal MUST pick the Run AS-2S-3S!
+    let ace_choice = evaluate_secret_melds(&cards(&["AS", "2S", "3S", "AC", "AD"]));
+    assert_eq!(ace_choice.deadwood, 2);
+    assert_eq!(ace_choice.deadwood_cards, cards(&["AC", "AD"]));
+    assert_eq!(ace_choice.secret_melds[0].kind, MeldKind::Run);
+
+    // Zero-deadwood full 12-card hidden hand (4 secret melds).
+    let hidden_zero = evaluate_secret_melds(&cards(&[
+        "AC", "2C", "3C", "4S", "4H", "4D", "7C", "7S", "7H", "JD", "QD", "KD",
+    ]));
+    assert_eq!(hidden_zero.deadwood, 0);
+    assert!(hidden_zero.deadwood_cards.is_empty());
+    assert_eq!(hidden_zero.secret_melds.len(), 4);
+}
+
+#[test]
+fn fight_requires_exposed_meld_unblocked_and_draw_phase() {
+    let seats = make_seats(2);
+    // Seat 0 has a Secret Meld (AC-2C-3C) plus another set (7C-7S-7H), Seat 1 has a Secret Meld (5S-6S-7S) only.
+    let s0 = [
+        "7C", "7S", "7H", "AC", "2C", "3C", "9D", "10D", "JD", "QS", "KS", "8H", "4D",
+    ];
+    let s1 = ["5S", "6S", "7D", "8S", "9S", "10S", "JH", "QH", "KH", "2D", "3D", "6D"];
+    let deck = build_tongits_deck(&[&s0, &s1], &["5D", "6H", "9C"]);
+    let state = deal_tongits(&seats, seats[0].id, deck, false).expect("deal");
+
+    // On play phase, Fight is rejected.
+    assert_eq!(
+        apply_call_fight(state.clone(), seats[0].id),
+        Err(TongitsError::AlreadyDrew)
+    );
+
+    // Seat 0 discards without exposing any meld, Seat 1 draws and discards.
+    let state = apply_discard(state, seats[0].id, c("4D")).expect("s0 discard");
+    // Seat 1 has 0 exposed melds (even with Secret Melds!) -> Fight rejected.
+    assert_eq!(
+        apply_call_fight(state.clone(), seats[1].id),
+        Err(TongitsError::FightRequiresExposedMeld)
+    );
+
+    let state = apply_draw_stock(state, seats[1].id).expect("s1 draw");
+    let state = apply_discard(state, seats[1].id, c("6D")).expect("s1 discard");
+    // Seat 0 also has 0 exposed melds (Secret Melds don't qualify!).
+    assert_eq!(
+        apply_call_fight(state.clone(), seats[0].id),
+        Err(TongitsError::FightRequiresExposedMeld)
+    );
+
+    // Now test Sapaw blocking Fight.
+    let state = apply_draw_stock(state, seats[0].id).expect("s0 draw");
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["7C", "7S", "7H"])).expect("s0 expose");
+    let set_id = state.public.exposed_melds[0].id.clone();
+    let state = apply_discard(state, seats[0].id, c("8H")).expect("s0 discard");
+
+    let state = apply_draw_stock(state, seats[1].id).expect("s1 draw");
+    let state = apply_sapaw(state, seats[1].id, &set_id, &cards(&["7D"])).expect("s1 sapaw 7D");
+    let state = apply_discard(state, seats[1].id, c("3D")).expect("s1 discard");
+
+    // Seat 0 was Sapaw-ed since their last turn -> Fight blocked!
+    assert_eq!(
+        apply_call_fight(state.clone(), seats[0].id),
+        Err(TongitsError::FightBlockedBySapaw)
+    );
+}
+
+#[test]
+fn fight_all_fold_wins_immediately_and_challenge_tie_favors_challenger() {
+    let seats = make_seats(3);
+    // All 3 players have 10 deadwood if exposed, or easy secret melds:
+    // Seat 0 exposes 7C-7S-7H, keeps 3 sets + 2D (dw=2) after discard 4D.
+    // Seat 1 keeps 3 sets + 2S (dw=2) -> ties caller!
+    // Seat 2 will fold in challenge test.
+    let s0 = [
+        "7C", "7S", "7H", "3C", "3S", "3H", "4C", "4S", "4H", "5C", "5S", "5H", "2D",
+    ];
+    let s1 = [
+        "6C", "6S", "6H", "8C", "8S", "8H", "9C", "9S", "9H", "10C", "10S", "10H",
+    ];
+    let s2 = ["JC", "JS", "JH", "QC", "QS", "QH", "KC", "KS", "KH", "AD", "3D", "4D"];
+    let deck = build_tongits_deck(&[&s0, &s1, &s2], &["2S", "2H", "5D", "6D"]);
+    let state = deal_tongits(&seats, seats[0].id, deck, false).expect("deal");
+
+    // Seat 0 exposes 7s, discards 2D -> remaining hand is 9 cards = 3 secret sets = 0 deadwood!
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["7C", "7S", "7H"])).expect("s0 meld");
+    let state = apply_discard(state, seats[0].id, c("2D")).expect("s0 discard");
+    // Seat 1 draws 2S, discards 2S -> remaining 12 cards = 4 secret sets = 0 deadwood!
+    let state = apply_draw_stock(state, seats[1].id).expect("s1 draw");
+    let state = apply_discard(state, seats[1].id, c("2S")).expect("s1 discard");
+    // Seat 2 draws 2H, discards 2H -> remaining 12 cards.
+    let state = apply_draw_stock(state, seats[2].id).expect("s2 draw");
+    let state = apply_discard(state, seats[2].id, c("2H")).expect("s2 discard");
+
+    // Seat 0 calls Fight!
+    let fight_state = apply_call_fight(state, seats[0].id).expect("call fight");
+    assert_eq!(fight_state.public.phase, TongitsPhase::Fighting);
+    assert!(fight_state.public.standings.is_empty());
+
+    // Branch A: both fold -> caller wins immediately (`win_method == "fight"`, `win_reason == "fight_fold"`).
+    let f1 = apply_fight_response(fight_state.clone(), seats[1].id, FightResponse::Fold).expect("s1 fold");
+    assert_eq!(f1.public.phase, TongitsPhase::Fighting);
+    let f2 = apply_fight_response(f1, seats[2].id, FightResponse::Fold).expect("s2 fold");
+    assert_eq!(f2.public.phase, TongitsPhase::Completed);
+    assert_eq!(f2.public.winner_seat_id, Some(seats[0].id));
+    assert_eq!(f2.public.win_method.as_deref(), Some("fight"));
+    assert_eq!(f2.public.win_reason.as_deref(), Some("fight_fold"));
+    assert!(f2.public.standings.iter().all(|s| !s.revealed));
+
+    // Branch B: Seat 1 challenges (0 dw vs caller's 0 dw), Seat 2 folds -> Challenger (Seat 1) beats Caller!
+    let c1 = apply_fight_response(fight_state, seats[1].id, FightResponse::Challenge).expect("s1 challenge");
+    assert_eq!(c1.public.phase, TongitsPhase::Fighting);
+    let c2 = apply_fight_response(c1, seats[2].id, FightResponse::Fold).expect("s2 fold");
+    assert_eq!(c2.public.phase, TongitsPhase::Completed);
+    assert_eq!(c2.public.winner_seat_id, Some(seats[1].id));
+    assert_eq!(c2.public.win_method.as_deref(), Some("fight"));
+    assert_eq!(c2.public.win_reason.as_deref(), Some("fight_showdown"));
+
+    let s0_entry = c2.public.standings.iter().find(|s| s.seat_id == seats[0].id).unwrap();
+    let s1_entry = c2.public.standings.iter().find(|s| s.seat_id == seats[1].id).unwrap();
+    let s2_entry = c2.public.standings.iter().find(|s| s.seat_id == seats[2].id).unwrap();
+    assert!(s0_entry.revealed && s0_entry.deadwood == 0 && s0_entry.secret_melds.len() == 3);
+    assert!(s1_entry.revealed && s1_entry.deadwood == 0 && s1_entry.secret_melds.len() == 4);
+    assert!(!s2_entry.revealed && s2_entry.secret_melds.is_empty() && s2_entry.deadwood_cards.is_empty());
+}
+
+#[test]
+fn stock_out_burned_auto_loses_even_with_zero_deadwood_and_tie_goes_to_last_stock_drawer() {
+    let seats = make_seats(2);
+    // Seat 0 exposes 7C-7S-7H, keeps high deadwood (9D+10D+JD+QS+KS = 50).
+    // Seat 1 keeps 4 FULL Secret Melds = 0 Deadwood, 0 exposed Melds -> BURNED!
+    let s0 = [
+        "7C", "7S", "7H", "9D", "10D", "JD", "QS", "KS", "8H", "4D", "2C", "3C", "5D",
+    ];
+    let s1 = ["AC", "AD", "AH", "3S", "4S", "5S", "6C", "6D", "6H", "8C", "8D", "8S"];
+    let deck = build_tongits_deck(&[&s0, &s1], &["KH"]);
+    let mut state = deal_tongits(&seats, seats[0].id, deck, false).expect("deal");
+    // Simulate only 1 card left in Stock to test stock-out cleanly.
+    state.private.stock = vec![c("KH")];
+    state.public.stock_count = 1;
+
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["7C", "7S", "7H"])).expect("s0 meld");
+    let state = apply_discard(state, seats[0].id, c("5D")).expect("s0 discard");
+    // Seat 1 draws final Stock card (KH), discards KH -> forced Stock-out showdown!
+    let state = apply_draw_stock(state, seats[1].id).expect("s1 draw final");
+    assert_eq!(state.public.stock_count, 0);
+    assert_eq!(state.public.last_stock_drawer_seat_id, Some(seats[1].id));
+
+    let done = apply_discard(state, seats[1].id, c("KH")).expect("s1 discard triggers stock out");
+    assert_eq!(done.public.phase, TongitsPhase::Completed);
+    assert_eq!(done.public.win_method.as_deref(), Some("stock_out"));
+    assert_eq!(done.public.winner_seat_id, Some(seats[0].id));
+    let s1_entry = done.public.standings.iter().find(|s| s.seat_id == seats[1].id).unwrap();
+    assert!(s1_entry.is_burned);
+    assert_eq!(s1_entry.deadwood, 0);
+    assert_eq!(s1_entry.outcome, "burned");
+    assert!(s1_entry.revealed);
+
+    // Case 2: Both Burned -> lowest deadwood wins, and on tie last_stock_drawer_seat_id wins!
+    let s0_tie = [
+        "AC", "AD", "AH", "3S", "4S", "5S", "6C", "6D", "6H", "8C", "8D", "8S", "9D",
+    ];
+    let s1_tie = ["2C", "2D", "2H", "4C", "4D", "4H", "7C", "7D", "7H", "9C", "9S", "9H"];
+    let deck_tie = build_tongits_deck(&[&s0_tie, &s1_tie], &["10D"]);
+    let mut state_tie = deal_tongits(&seats, seats[0].id, deck_tie, false).expect("deal tie");
+    state_tie.private.stock = vec![c("10D")];
+    state_tie.public.stock_count = 1;
+
+    let state_tie = apply_discard(state_tie, seats[0].id, c("9D")).expect("s0 discard");
+    let state_tie = apply_draw_stock(state_tie, seats[1].id).expect("s1 draw final");
+    let done_tie = apply_discard(state_tie, seats[1].id, c("10D")).expect("stock out tie");
+    assert_eq!(done_tie.public.phase, TongitsPhase::Completed);
+    assert_eq!(done_tie.public.win_method.as_deref(), Some("stock_out"));
+    assert_eq!(done_tie.public.winner_seat_id, Some(seats[1].id));
+    assert!(done_tie.public.standings.iter().all(|s| s.is_burned));
+}
+
+#[test]
+fn jackpot_mode_requires_two_consecutive_hand_wins_to_complete_match() {
+    let seats = make_seats(2);
+    let win_s0 = [
+        "3C", "3S", "3H", "4C", "4S", "4H", "5C", "5S", "5H", "6C", "6S", "6H", "9D",
+    ];
+    let lose_s1 = [
+        "7C", "7S", "7H", "8C", "8S", "8H", "10C", "10S", "10H", "JC", "QC", "KC",
+    ];
+    let deck1 = build_tongits_deck(&[&win_s0, &lose_s1], &["KD"]);
+    let state = deal_tongits(&seats, seats[0].id, deck1, true).expect("deal jackpot h1");
+    assert_eq!(state.public.hand_number, 1);
+    assert_eq!(state.public.streak_count, 0);
+
+    // Hand 1: Seat 0 wins Tongits -> HandOver, streak_count == 1, NOT Completed!
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["3C", "3S", "3H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["4C", "4S", "4H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["5C", "5S", "5H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["6C", "6S", "6H"])).unwrap();
+    let state = apply_discard(state, seats[0].id, c("9D")).unwrap();
+    assert_eq!(state.public.phase, TongitsPhase::HandOver);
+    assert_eq!(state.public.streak_player_id, Some(seats[0].player_id));
+    assert_eq!(state.public.streak_count, 1);
+    assert_eq!(state.public.hand_history.len(), 1);
+
+    // Deal Hand 2: Seat 0 is Dealer again. Give Seat 1 winning hand? No, give Seat 0 a 2nd win after Seat 1 first breaks streak!
+    let deck2 = build_tongits_deck(&[&win_s0, &lose_s1], &["KD"]);
+    let state = deal_next_hand(state, deck2).expect("deal hand 2");
+    assert_eq!(state.public.phase, TongitsPhase::Playing);
+    assert_eq!(state.public.hand_number, 2);
+    assert_eq!(state.public.dealer_seat_id, seats[0].id);
+    assert_eq!(state.public.streak_count, 1);
+
+    // Hand 2: Seat 0 wins a 2nd consecutive hand -> Match Completed!
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["3C", "3S", "3H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["4C", "4S", "4H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["5C", "5S", "5H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["6C", "6S", "6H"])).unwrap();
+    let state = apply_discard(state, seats[0].id, c("9D")).unwrap();
+    assert_eq!(state.public.phase, TongitsPhase::Completed);
+    assert_eq!(state.public.streak_count, 2);
+    assert_eq!(state.public.winner_player_id, Some(seats[0].player_id));
+    assert_eq!(state.public.hand_history.len(), 2);
 }

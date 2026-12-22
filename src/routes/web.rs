@@ -41,6 +41,12 @@ pub fn routes(route: &mut Router) {
         route.post("/rooms/{code}/matches/{match}/tongits/meld", tongits::meld);
         route.post("/rooms/{code}/matches/{match}/tongits/sapaw", tongits::sapaw);
         route.post("/rooms/{code}/matches/{match}/tongits/discard", tongits::discard);
+        route.post("/rooms/{code}/matches/{match}/tongits/fight", tongits::fight);
+        route.post(
+            "/rooms/{code}/matches/{match}/tongits/fight-response",
+            tongits::fight_response,
+        );
+        route.post("/rooms/{code}/matches/{match}/tongits/next-hand", tongits::next_hand);
         route.post("/rooms/{code}/matches/{match}/wordy/submission", wordy::submit);
         route.post("/rooms/{code}/matches/{match}/wordy/ready", wordy::ready);
         route.post("/rooms/{code}/matches/{match}/wordy/sync", wordy::sync);

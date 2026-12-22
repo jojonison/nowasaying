@@ -17,7 +17,39 @@ pub enum MeldKind {
 #[serde(rename_all = "snake_case")]
 pub enum TongitsPhase {
     Playing,
+    Fighting,
+    HandOver,
     Completed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FightResponse {
+    Pending,
+    Challenge,
+    Fold,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TongitsFightState {
+    pub caller_seat_id: u64,
+    pub caller_player_id: u64,
+    pub responses: BTreeMap<String, FightResponse>,
+    #[serde(default)]
+    pub response_order: Vec<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TongitsHandHistoryEntry {
+    pub hand_number: u32,
+    pub winner_seat_id: u64,
+    pub winner_player_id: u64,
+    pub win_method: String,
+    #[serde(default)]
+    pub win_reason: Option<String>,
+    pub turn_count: u32,
+    #[serde(default)]
+    pub burned_seat_ids: Vec<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +72,19 @@ pub struct ExposedMeld {
     pub owner_seat_id: u64,
     pub kind: MeldKind,
     pub cards: Vec<Card>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretMeld {
+    pub kind: MeldKind,
+    pub cards: Vec<Card>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretMeldEvaluation {
+    pub secret_melds: Vec<SecretMeld>,
+    pub deadwood_cards: Vec<Card>,
+    pub deadwood: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +117,14 @@ pub struct TongitsStandingEntry {
     pub hand_count: usize,
     pub deadwood: u32,
     pub is_burned: bool,
+    #[serde(default)]
+    pub secret_melds: Vec<SecretMeld>,
+    #[serde(default)]
+    pub deadwood_cards: Vec<Card>,
+    #[serde(default)]
+    pub revealed: bool,
+    #[serde(default)]
+    pub fight_role: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,9 +145,29 @@ pub struct TongitsPublicState {
     pub winner_seat_id: Option<u64>,
     pub winner_player_id: Option<u64>,
     pub win_method: Option<String>,
+    #[serde(default)]
+    pub win_reason: Option<String>,
     pub turn_count: u32,
     pub jackpot_mode: bool,
+    #[serde(default = "default_hand_number")]
+    pub hand_number: u32,
+    #[serde(default)]
+    pub streak_player_id: Option<u64>,
+    #[serde(default)]
+    pub streak_seat_id: Option<u64>,
+    #[serde(default)]
+    pub streak_count: u32,
+    #[serde(default)]
+    pub hand_history: Vec<TongitsHandHistoryEntry>,
+    #[serde(default)]
+    pub last_hand_burned_seat_ids: Vec<u64>,
+    #[serde(default)]
+    pub fight: Option<TongitsFightState>,
     pub standings: Vec<TongitsStandingEntry>,
+}
+
+fn default_hand_number() -> u32 {
+    1
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +217,20 @@ pub enum TongitsError {
     CardsNotInHand,
     #[error("That exposed Meld was not found.")]
     MeldNotFound,
+    #[error("You must expose at least one Meld before calling Fight (Secret Melds do not count).")]
+    FightRequiresExposedMeld,
+    #[error("You cannot call Fight because another Player Sapaw-ed your Meld since your last turn.")]
+    FightBlockedBySapaw,
+    #[error("No Fight is currently active.")]
+    NoActiveFight,
+    #[error("You are not a responder in this Fight.")]
+    NotFightResponder,
+    #[error("You already responded to this Fight.")]
+    AlreadyResponded,
+    #[error("Invalid Fight response.")]
+    InvalidFightResponse,
+    #[error("The next hand can only be dealt between hands in Hit/Jackpot mode.")]
+    NotHandOver,
 }
 
 /// Deadwood scoring value: Ace = 1, 2–10 = face value, J/Q/K = 10.
@@ -160,6 +247,211 @@ pub fn hand_deadwood(cards: &[Card]) -> u32 {
 
 pub fn sort_tongits_hand(cards: &mut [Card]) {
     cards.sort_by_key(|c| (c.rank.face_value(), c.suit.pusoy_order()));
+}
+
+/// Computes the exact optimal partition of unexposed hand cards into disjoint valid Secret Melds
+/// (Sets of 3–4 same rank, Runs of 3+ consecutive same-suit Ace-low) minimizing total Deadwood.
+///
+/// Uses memoized backtracking over a bitmask (supports up to 16 cards; Tongits hands hold <= 13).
+pub fn evaluate_secret_melds(cards: &[Card]) -> SecretMeldEvaluation {
+    let mut sorted = cards.to_vec();
+    sort_tongits_hand(&mut sorted);
+    let n = sorted.len();
+    if !(3..=16).contains(&n) {
+        let deadwood = hand_deadwood(&sorted);
+        return SecretMeldEvaluation {
+            secret_melds: Vec::new(),
+            deadwood_cards: sorted,
+            deadwood,
+        };
+    }
+
+    let values: Vec<u32> = sorted.iter().copied().map(deadwood_value).collect();
+    let total_dw: u32 = values.iter().sum();
+
+    struct CandidateMeld {
+        mask: u16,
+        kind: MeldKind,
+        saved: u32,
+        len: u32,
+    }
+
+    let mut candidates: Vec<CandidateMeld> = Vec::new();
+
+    // Enumerate all valid Sets of size 3 and 4.
+    let mut by_rank: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
+    for (idx, card) in sorted.iter().enumerate() {
+        by_rank.entry(card.rank.face_value()).or_default().push(idx);
+    }
+    for indices in by_rank.values() {
+        let mut unique_by_suit: Vec<(u8, usize)> = Vec::new();
+        for &idx in indices {
+            let suit_ord = sorted[idx].suit.pusoy_order();
+            if !unique_by_suit.iter().any(|(s, _)| *s == suit_ord) {
+                unique_by_suit.push((suit_ord, idx));
+            }
+        }
+        let k = unique_by_suit.len();
+        if k >= 3 {
+            for a in 0..k {
+                for b in (a + 1)..k {
+                    for c in (b + 1)..k {
+                        let ia = unique_by_suit[a].1;
+                        let ib = unique_by_suit[b].1;
+                        let ic = unique_by_suit[c].1;
+                        let mask = (1u16 << ia) | (1u16 << ib) | (1u16 << ic);
+                        let saved = values[ia] + values[ib] + values[ic];
+                        candidates.push(CandidateMeld {
+                            mask,
+                            kind: MeldKind::Set,
+                            saved,
+                            len: 3,
+                        });
+                    }
+                }
+            }
+        }
+        if k == 4 {
+            let mut mask = 0u16;
+            let mut saved = 0u32;
+            for &(_, idx) in &unique_by_suit {
+                mask |= 1u16 << idx;
+                saved += values[idx];
+            }
+            candidates.push(CandidateMeld {
+                mask,
+                kind: MeldKind::Set,
+                saved,
+                len: 4,
+            });
+        }
+    }
+
+    // Enumerate all valid Ace-low Runs of length >= 3.
+    let mut by_suit: BTreeMap<u8, Vec<(u8, usize)>> = BTreeMap::new();
+    for (idx, card) in sorted.iter().enumerate() {
+        let suit_ord = card.suit.pusoy_order();
+        let face = card.rank.face_value();
+        let entry = by_suit.entry(suit_ord).or_default();
+        if !entry.iter().any(|(f, _)| *f == face) {
+            entry.push((face, idx));
+        }
+    }
+    for suit_cards in by_suit.values_mut() {
+        suit_cards.sort_by_key(|(f, _)| *f);
+        let len = suit_cards.len();
+        for start in 0..len {
+            let mut mask = 1u16 << suit_cards[start].1;
+            let mut saved = values[suit_cards[start].1];
+            let mut count = 1u32;
+            for end in (start + 1)..len {
+                if suit_cards[end].0 != suit_cards[end - 1].0 + 1 {
+                    break;
+                }
+                mask |= 1u16 << suit_cards[end].1;
+                saved += values[suit_cards[end].1];
+                count += 1;
+                if count >= 3 {
+                    candidates.push(CandidateMeld {
+                        mask,
+                        kind: MeldKind::Run,
+                        saved,
+                        len: count,
+                    });
+                }
+            }
+        }
+    }
+
+    // Index candidate melds by their lowest set bit for canonical memoization.
+    let mut by_lsb: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (cid, cand) in candidates.iter().enumerate() {
+        let lsb = cand.mask.trailing_zeros() as usize;
+        by_lsb[lsb].push(cid);
+    }
+
+    let full_mask: u16 = (1u16 << n) - 1;
+    type MemoEntry = ((u32, u32), Option<usize>);
+    let mut memo: Vec<Option<MemoEntry>> = vec![None; (full_mask as usize) + 1];
+
+    fn solve(
+        mask: u16,
+        candidates: &[CandidateMeld],
+        by_lsb: &[Vec<usize>],
+        memo: &mut [Option<MemoEntry>],
+    ) -> (u32, u32) {
+        if mask == 0 {
+            return (0, 0);
+        }
+        if let Some((best, _)) = memo[mask as usize] {
+            return best;
+        }
+        let lsb = mask.trailing_zeros() as usize;
+        // Option 1: leave lowest card unmelded.
+        let mut best_score = solve(mask & !(1u16 << lsb), candidates, by_lsb, memo);
+        let mut best_choice: Option<usize> = None;
+
+        // Option 2: include lowest card in one of its candidate melds.
+        for &cid in &by_lsb[lsb] {
+            let cand = &candidates[cid];
+            if (cand.mask & mask) == cand.mask {
+                let (sub_saved, sub_len) = solve(mask & !cand.mask, candidates, by_lsb, memo);
+                let score = (cand.saved + sub_saved, cand.len + sub_len);
+                if score > best_score {
+                    best_score = score;
+                    best_choice = Some(cid);
+                }
+            }
+        }
+
+        memo[mask as usize] = Some((best_score, best_choice));
+        best_score
+    }
+
+    let (saved_dw, _) = solve(full_mask, &candidates, &by_lsb, &mut memo);
+
+    let mut secret_melds = Vec::new();
+    let mut used_mask = 0u16;
+    let mut cursor = full_mask;
+    while cursor != 0 {
+        let Some((_, choice)) = memo[cursor as usize] else {
+            break;
+        };
+        let lsb = cursor.trailing_zeros() as usize;
+        match choice {
+            Some(cid) => {
+                let cand = &candidates[cid];
+                let mut meld_cards = Vec::with_capacity(cand.len as usize);
+                for (i, &card) in sorted.iter().enumerate().take(n) {
+                    if (cand.mask & (1u16 << i)) != 0 {
+                        meld_cards.push(card);
+                    }
+                }
+                secret_melds.push(SecretMeld {
+                    kind: cand.kind,
+                    cards: meld_cards,
+                });
+                used_mask |= cand.mask;
+                cursor &= !cand.mask;
+            }
+            None => {
+                cursor &= !(1u16 << lsb);
+            }
+        }
+    }
+
+    let deadwood_cards: Vec<Card> = sorted
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| (used_mask & (1u16 << i)) == 0)
+        .map(|(_, c)| c)
+        .collect();
+
+    SecretMeldEvaluation {
+        secret_melds,
+        deadwood_cards,
+        deadwood: total_dw - saved_dw,
+    }
 }
 
 /// Validates a Tongits Meld:
@@ -334,12 +626,66 @@ pub fn deal_tongits(
             winner_seat_id: None,
             winner_player_id: None,
             win_method: None,
+            win_reason: None,
             turn_count: 0,
             jackpot_mode,
+            hand_number: 1,
+            streak_player_id: None,
+            streak_seat_id: None,
+            streak_count: 0,
+            hand_history: Vec::new(),
+            last_hand_burned_seat_ids: Vec::new(),
+            fight: None,
             standings: Vec::new(),
         },
         private: TongitsPrivateState { hands, stock },
     })
+}
+
+/// Deals the next hand in a Hit/Jackpot Match, preserving streak and hand history.
+pub fn deal_next_hand(state: TongitsState, deck: Vec<Card>) -> Result<TongitsState, TongitsError> {
+    if state.public.phase != TongitsPhase::HandOver {
+        return Err(TongitsError::NotHandOver);
+    }
+    let seats: Vec<SeatSnapshot> = state
+        .public
+        .seats
+        .iter()
+        .map(|s| SeatSnapshot {
+            id: s.seat_id,
+            player_id: s.player_id,
+            status: s.status,
+        })
+        .collect();
+    let active_seats: Vec<SeatSnapshot> = seats
+        .iter()
+        .filter(|s| s.status == SeatStatus::Active)
+        .cloned()
+        .collect();
+    let dealer_seat_id = state
+        .public
+        .winner_seat_id
+        .filter(|wid| active_seats.iter().any(|s| s.id == *wid))
+        .or_else(|| active_seats.first().map(|s| s.id))
+        .ok_or(TongitsError::InvalidDealer)?;
+
+    let mut next = deal_tongits(&seats, dealer_seat_id, deck, state.public.jackpot_mode)?;
+    next.public.hand_number = state.public.hand_number + 1;
+    next.public.streak_player_id = state.public.streak_player_id;
+    next.public.streak_seat_id = state.public.streak_seat_id;
+    next.public.streak_count = state.public.streak_count;
+    next.public.hand_history = state.public.hand_history;
+    let hand_number = next.public.hand_number;
+    push_event(
+        &mut next,
+        TongitsActionRecord {
+            seat_id: dealer_seat_id,
+            action: "next_hand".into(),
+            label: format!("Dealt Hand #{hand_number}"),
+            cards: Vec::new(),
+        },
+    );
+    Ok(next)
 }
 
 pub fn apply_draw_stock(mut state: TongitsState, seat_id: u64) -> Result<TongitsState, TongitsError> {
@@ -563,6 +909,8 @@ pub fn apply_discard(mut state: TongitsState, seat_id: u64, card: Card) -> Resul
 
     if hand_count == 0 {
         complete_tongits_win(&mut state, seat_id);
+    } else if state.private.stock.is_empty() {
+        resolve_stock_out(&mut state);
     } else if let Some(next_id) = next_active_seat_id(&state.public.seats, seat_id) {
         state.public.current_seat_id = Some(next_id);
         state.public.turn_phase = TurnPhase::Draw;
@@ -571,19 +919,153 @@ pub fn apply_discard(mut state: TongitsState, seat_id: u64, card: Card) -> Resul
     Ok(state)
 }
 
+pub fn apply_call_fight(mut state: TongitsState, seat_id: u64) -> Result<TongitsState, TongitsError> {
+    ensure_turn(&state, seat_id, TurnPhase::Draw)?;
+    let seat = state
+        .public
+        .seats
+        .iter()
+        .find(|s| s.seat_id == seat_id)
+        .ok_or(TongitsError::NotYourTurn)?;
+    if seat.exposed_meld_count == 0 {
+        return Err(TongitsError::FightRequiresExposedMeld);
+    }
+    if seat.fight_blocked {
+        return Err(TongitsError::FightBlockedBySapaw);
+    }
+    let caller_player_id = seat.player_id;
+
+    let mut responses = BTreeMap::new();
+    for other in &state.public.seats {
+        if other.seat_id != seat_id && other.status == SeatStatus::Active {
+            responses.insert(other.seat_id.to_string(), FightResponse::Pending);
+        }
+    }
+
+    state.public.phase = TongitsPhase::Fighting;
+    state.public.fight = Some(TongitsFightState {
+        caller_seat_id: seat_id,
+        caller_player_id,
+        responses,
+        response_order: Vec::new(),
+    });
+
+    push_event(
+        &mut state,
+        TongitsActionRecord {
+            seat_id,
+            action: "fight".into(),
+            label: "Called Fight!".into(),
+            cards: Vec::new(),
+        },
+    );
+
+    if state.public.fight.as_ref().is_some_and(|f| f.responses.is_empty()) {
+        resolve_fight(&mut state);
+    }
+
+    Ok(state)
+}
+
+pub fn apply_fight_response(
+    mut state: TongitsState,
+    seat_id: u64,
+    decision: FightResponse,
+) -> Result<TongitsState, TongitsError> {
+    if state.public.phase != TongitsPhase::Fighting {
+        return Err(TongitsError::NoActiveFight);
+    }
+    if !matches!(decision, FightResponse::Challenge | FightResponse::Fold) {
+        return Err(TongitsError::InvalidFightResponse);
+    }
+    if !state
+        .public
+        .seats
+        .iter()
+        .any(|s| s.seat_id == seat_id && s.status == SeatStatus::Active)
+    {
+        return Err(TongitsError::NotFightResponder);
+    }
+
+    let key = seat_id.to_string();
+    let fight = state.public.fight.as_mut().ok_or(TongitsError::NoActiveFight)?;
+    let Some(current) = fight.responses.get_mut(&key) else {
+        return Err(TongitsError::NotFightResponder);
+    };
+    if *current != FightResponse::Pending {
+        return Err(TongitsError::AlreadyResponded);
+    }
+    *current = decision;
+    if !fight.response_order.contains(&seat_id) {
+        fight.response_order.push(seat_id);
+    }
+
+    let (action, label) = match decision {
+        FightResponse::Challenge => ("fight_challenge", "Challenged Fight"),
+        FightResponse::Fold => ("fight_fold", "Folded"),
+        FightResponse::Pending => unreachable!(),
+    };
+    let all_responded = fight.responses.values().all(|r| *r != FightResponse::Pending);
+    push_event(
+        &mut state,
+        TongitsActionRecord {
+            seat_id,
+            action: action.into(),
+            label: label.into(),
+            cards: Vec::new(),
+        },
+    );
+
+    if all_responded {
+        resolve_fight(&mut state);
+    }
+
+    Ok(state)
+}
+
 pub fn apply_skip(mut state: TongitsState, seat_id: u64) -> TongitsState {
+    if state.public.phase == TongitsPhase::Fighting {
+        let is_pending = state
+            .public
+            .fight
+            .as_ref()
+            .and_then(|f| f.responses.get(&seat_id.to_string()))
+            .is_some_and(|r| *r == FightResponse::Pending);
+        if is_pending {
+            if let Some(fight) = state.public.fight.as_mut() {
+                fight.responses.insert(seat_id.to_string(), FightResponse::Fold);
+                if !fight.response_order.contains(&seat_id) {
+                    fight.response_order.push(seat_id);
+                }
+            }
+            push_event(
+                &mut state,
+                TongitsActionRecord {
+                    seat_id,
+                    action: "skip".into(),
+                    label: "Auto-folded by Host skip".into(),
+                    cards: Vec::new(),
+                },
+            );
+            if state
+                .public
+                .fight
+                .as_ref()
+                .is_some_and(|f| f.responses.values().all(|r| *r != FightResponse::Pending))
+            {
+                resolve_fight(&mut state);
+            }
+        }
+        return state;
+    }
+
     if state.public.phase != TongitsPhase::Playing {
         return state;
     }
     if let Some(seat) = seat_mut(&mut state, seat_id) {
         seat.fight_blocked = false;
     }
-    if state.public.current_seat_id == Some(seat_id)
-        && let Some(next_id) = next_active_seat_id(&state.public.seats, seat_id)
-    {
-        state.public.current_seat_id = Some(next_id);
-        state.public.turn_phase = TurnPhase::Draw;
-    }
+    let was_current = state.public.current_seat_id == Some(seat_id);
     push_event(
         &mut state,
         TongitsActionRecord {
@@ -593,11 +1075,21 @@ pub fn apply_skip(mut state: TongitsState, seat_id: u64) -> TongitsState {
             cards: Vec::new(),
         },
     );
+
+    if was_current {
+        if state.private.stock.is_empty() {
+            state.public.turn_count += 1;
+            resolve_stock_out(&mut state);
+        } else if let Some(next_id) = next_active_seat_id(&state.public.seats, seat_id) {
+            state.public.current_seat_id = Some(next_id);
+            state.public.turn_phase = TurnPhase::Draw;
+        }
+    }
     state
 }
 
 pub fn apply_forfeit(mut state: TongitsState, seat_id: u64) -> TongitsState {
-    if state.public.phase != TongitsPhase::Playing {
+    if !matches!(state.public.phase, TongitsPhase::Playing | TongitsPhase::Fighting) {
         return state;
     }
     if let Some(seat) = seat_mut(&mut state, seat_id) {
@@ -623,31 +1115,150 @@ pub fn apply_forfeit(mut state: TongitsState, seat_id: u64) -> TongitsState {
         .collect();
 
     if active_seats.len() == 1 {
-        complete_win_with_method(&mut state, active_seats[0], "forfeit", "win");
-    } else if state.public.current_seat_id == Some(seat_id)
-        && let Some(next_id) = next_active_seat_id(&state.public.seats, seat_id)
-    {
-        state.public.current_seat_id = Some(next_id);
-        state.public.turn_phase = TurnPhase::Draw;
+        state.public.fight = None;
+        complete_win_with_method(&mut state, active_seats[0], "forfeit", "forfeit", "win", false, &[]);
+        return state;
+    }
+
+    if state.public.phase == TongitsPhase::Fighting {
+        let caller_forfeited = state.public.fight.as_ref().is_some_and(|f| f.caller_seat_id == seat_id);
+        if caller_forfeited {
+            state.public.fight = None;
+            state.public.phase = TongitsPhase::Playing;
+            if let Some(next_id) = next_active_seat_id(&state.public.seats, seat_id) {
+                state.public.current_seat_id = Some(next_id);
+                state.public.turn_phase = TurnPhase::Draw;
+            }
+        } else if let Some(fight) = state.public.fight.as_mut() {
+            fight.responses.remove(&seat_id.to_string());
+            if fight.responses.values().all(|r| *r != FightResponse::Pending) {
+                resolve_fight(&mut state);
+            }
+        }
+        return state;
+    }
+
+    if state.public.current_seat_id == Some(seat_id) {
+        if state.private.stock.is_empty() {
+            state.public.turn_count += 1;
+            resolve_stock_out(&mut state);
+        } else if let Some(next_id) = next_active_seat_id(&state.public.seats, seat_id) {
+            state.public.current_seat_id = Some(next_id);
+            state.public.turn_phase = TurnPhase::Draw;
+        }
     }
 
     state
 }
 
-fn complete_tongits_win(state: &mut TongitsState, winner_seat_id: u64) {
+fn resolve_fight(state: &mut TongitsState) {
+    let Some(fight) = state.public.fight.clone() else {
+        return;
+    };
+    let caller_seat_id = fight.caller_seat_id;
+    let challengers: Vec<u64> = state
+        .public
+        .seats
+        .iter()
+        .filter(|s| {
+            s.status == SeatStatus::Active
+                && fight.responses.get(&s.seat_id.to_string()) == Some(&FightResponse::Challenge)
+        })
+        .map(|s| s.seat_id)
+        .collect();
+
+    state.public.fight = None;
+    state.public.turn_count += 1;
+
+    if challengers.is_empty() {
+        push_event(
+            state,
+            TongitsActionRecord {
+                seat_id: caller_seat_id,
+                action: "fight_won".into(),
+                label: "Won Fight (all opponents folded)".into(),
+                cards: Vec::new(),
+            },
+        );
+        let fight_roles: Vec<(u64, String)> = state
+            .public
+            .seats
+            .iter()
+            .filter(|s| s.status == SeatStatus::Active)
+            .map(|s| {
+                let role = if s.seat_id == caller_seat_id { "caller" } else { "fold" };
+                (s.seat_id, role.to_string())
+            })
+            .collect();
+        complete_fight_win(state, caller_seat_id, "fight_fold", &[], &fight_roles);
+        return;
+    }
+
+    // Showdown among caller and challengers only.
+    let mut revealed_ids = vec![caller_seat_id];
+    revealed_ids.extend_from_slice(&challengers);
+
+    // Lower tuple wins: (deadwood, is_caller_penalty, response_order_idx, seat_id).
+    // On a tie between caller and any Challenger, Challenger beats caller (0 < 1).
+    let mut candidates: Vec<(u32, u8, usize, u64)> = revealed_ids
+        .iter()
+        .map(|&sid| {
+            let cards = state
+                .private
+                .hands
+                .get(&sid.to_string())
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            let eval = evaluate_secret_melds(cards);
+            let is_caller = u8::from(sid == caller_seat_id);
+            let order_idx = fight
+                .response_order
+                .iter()
+                .position(|&r| r == sid)
+                .unwrap_or(usize::MAX);
+            (eval.deadwood, is_caller, order_idx, sid)
+        })
+        .collect();
+    candidates.sort();
+    let winner_seat_id = candidates[0].3;
+
+    let fight_roles: Vec<(u64, String)> = state
+        .public
+        .seats
+        .iter()
+        .filter(|s| s.status == SeatStatus::Active)
+        .map(|s| {
+            let role = if s.seat_id == caller_seat_id {
+                "caller"
+            } else if challengers.contains(&s.seat_id) {
+                "challenge"
+            } else {
+                "fold"
+            };
+            (s.seat_id, role.to_string())
+        })
+        .collect();
+
     push_event(
         state,
         TongitsActionRecord {
             seat_id: winner_seat_id,
-            action: "tongits".into(),
-            label: "TONGITS!".into(),
+            action: "fight_won".into(),
+            label: format!("Won Fight showdown ({} deadwood)", candidates[0].0),
             cards: Vec::new(),
         },
     );
-    complete_win_with_method(state, winner_seat_id, "tongits", "tongits_win");
+
+    complete_fight_win(state, winner_seat_id, "fight_showdown", &revealed_ids, &fight_roles);
 }
 
-fn complete_win_with_method(state: &mut TongitsState, winner_seat_id: u64, method: &str, winner_outcome: &str) {
+fn complete_fight_win(
+    state: &mut TongitsState,
+    winner_seat_id: u64,
+    win_reason: &str,
+    revealed_seat_ids: &[u64],
+    fight_roles: &[(u64, String)],
+) {
     let winner_player_id = state
         .public
         .seats
@@ -660,17 +1271,29 @@ fn complete_win_with_method(state: &mut TongitsState, winner_seat_id: u64, metho
         .seats
         .iter()
         .map(|seat| {
+            let is_revealed = revealed_seat_ids.contains(&seat.seat_id);
+            let fight_role = fight_roles
+                .iter()
+                .find(|(sid, _)| *sid == seat.seat_id)
+                .map(|(_, role)| role.clone());
             let cards = state
                 .private
                 .hands
                 .get(&seat.seat_id.to_string())
                 .map(|v| v.as_slice())
                 .unwrap_or(&[]);
-            let deadwood = hand_deadwood(cards);
+            let (deadwood, secret_melds, deadwood_cards) = if is_revealed {
+                let eval = evaluate_secret_melds(cards);
+                (eval.deadwood, eval.secret_melds, eval.deadwood_cards)
+            } else {
+                (0, Vec::new(), Vec::new())
+            };
             let outcome = if seat.seat_id == winner_seat_id {
-                winner_outcome.to_string()
+                "win".to_string()
             } else if seat.status == SeatStatus::Forfeited {
                 "forfeited".to_string()
+            } else if fight_role.as_deref() == Some("fold") {
+                "fold".to_string()
             } else {
                 "loss".to_string()
             };
@@ -682,6 +1305,10 @@ fn complete_win_with_method(state: &mut TongitsState, winner_seat_id: u64, metho
                 hand_count: cards.len(),
                 deadwood,
                 is_burned: seat.is_burned,
+                secret_melds,
+                deadwood_cards,
+                revealed: is_revealed,
+                fight_role,
             }
         })
         .collect();
@@ -690,9 +1317,11 @@ fn complete_win_with_method(state: &mut TongitsState, winner_seat_id: u64, metho
         let tier = if entry.seat_id == winner_seat_id {
             0
         } else if entry.outcome == "forfeited" {
-            2
-        } else {
+            3
+        } else if entry.revealed {
             1
+        } else {
+            2
         };
         (tier, entry.deadwood, entry.hand_count, entry.seat_id)
     });
@@ -700,11 +1329,251 @@ fn complete_win_with_method(state: &mut TongitsState, winner_seat_id: u64, metho
         entry.placement = (idx as i32) + 1;
     }
 
-    state.public.phase = TongitsPhase::Completed;
+    finalize_hand(
+        state,
+        winner_seat_id,
+        winner_player_id,
+        "fight",
+        win_reason,
+        standings,
+        Vec::new(),
+    );
+}
+
+fn resolve_stock_out(state: &mut TongitsState) {
+    let mut burned_seat_ids = Vec::new();
+    for seat in &mut state.public.seats {
+        if seat.status == SeatStatus::Active {
+            let is_burned = seat.exposed_meld_count == 0;
+            seat.is_burned = is_burned;
+            if is_burned {
+                burned_seat_ids.push(seat.seat_id);
+            }
+        }
+    }
+
+    let active_seats: Vec<TongitsSeatPublic> = state
+        .public
+        .seats
+        .iter()
+        .filter(|s| s.status == SeatStatus::Active)
+        .cloned()
+        .collect();
+    let any_non_burned = active_seats.iter().any(|s| !s.is_burned);
+    let last_drawer = state.public.last_stock_drawer_seat_id;
+
+    let mut ranked: Vec<(u8, u32, u8, usize, u64)> = active_seats
+        .iter()
+        .enumerate()
+        .map(|(seat_idx, seat)| {
+            let cards = state
+                .private
+                .hands
+                .get(&seat.seat_id.to_string())
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            let eval = evaluate_secret_melds(cards);
+            let burned_tier = if any_non_burned && seat.is_burned { 1 } else { 0 };
+            let drawer_tier = if Some(seat.seat_id) == last_drawer { 0 } else { 1 };
+            (burned_tier, eval.deadwood, drawer_tier, seat_idx, seat.seat_id)
+        })
+        .collect();
+    ranked.sort();
+    let winner_seat_id = ranked[0].4;
+    let revealed_ids: Vec<u64> = active_seats.iter().map(|s| s.seat_id).collect();
+
+    push_event(
+        state,
+        TongitsActionRecord {
+            seat_id: winner_seat_id,
+            action: "stock_out".into(),
+            label: format!("Stock-out showdown won ({} deadwood)", ranked[0].1),
+            cards: Vec::new(),
+        },
+    );
+
+    complete_win_with_method(
+        state,
+        winner_seat_id,
+        "stock_out",
+        "stock_out",
+        "win",
+        true,
+        &revealed_ids,
+    );
+    state.public.last_hand_burned_seat_ids = burned_seat_ids;
+}
+
+fn complete_tongits_win(state: &mut TongitsState, winner_seat_id: u64) {
+    push_event(
+        state,
+        TongitsActionRecord {
+            seat_id: winner_seat_id,
+            action: "tongits".into(),
+            label: "TONGITS!".into(),
+            cards: Vec::new(),
+        },
+    );
+    let active_ids: Vec<u64> = state
+        .public
+        .seats
+        .iter()
+        .filter(|s| s.status == SeatStatus::Active)
+        .map(|s| s.seat_id)
+        .collect();
+    complete_win_with_method(
+        state,
+        winner_seat_id,
+        "tongits",
+        "tongits",
+        "tongits_win",
+        false,
+        &active_ids,
+    );
+}
+
+fn complete_win_with_method(
+    state: &mut TongitsState,
+    winner_seat_id: u64,
+    method: &str,
+    win_reason: &str,
+    winner_outcome: &str,
+    mark_burned_outcome: bool,
+    revealed_seat_ids: &[u64],
+) {
+    let winner_player_id = state
+        .public
+        .seats
+        .iter()
+        .find(|s| s.seat_id == winner_seat_id)
+        .map(|s| s.player_id);
+    let any_non_burned = state
+        .public
+        .seats
+        .iter()
+        .any(|s| s.status == SeatStatus::Active && !s.is_burned);
+    let last_drawer = state.public.last_stock_drawer_seat_id;
+
+    let mut standings: Vec<TongitsStandingEntry> = state
+        .public
+        .seats
+        .iter()
+        .map(|seat| {
+            let cards = state
+                .private
+                .hands
+                .get(&seat.seat_id.to_string())
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            let eval = evaluate_secret_melds(cards);
+            let revealed = revealed_seat_ids.contains(&seat.seat_id);
+            let outcome = if seat.seat_id == winner_seat_id {
+                winner_outcome.to_string()
+            } else if seat.status == SeatStatus::Forfeited {
+                "forfeited".to_string()
+            } else if mark_burned_outcome && seat.is_burned {
+                "burned".to_string()
+            } else {
+                "loss".to_string()
+            };
+            TongitsStandingEntry {
+                seat_id: seat.seat_id,
+                player_id: seat.player_id,
+                placement: if seat.seat_id == winner_seat_id { 1 } else { 2 },
+                outcome,
+                hand_count: cards.len(),
+                deadwood: eval.deadwood,
+                is_burned: seat.is_burned,
+                secret_melds: if revealed { eval.secret_melds } else { Vec::new() },
+                deadwood_cards: if revealed { eval.deadwood_cards } else { Vec::new() },
+                revealed,
+                fight_role: None,
+            }
+        })
+        .collect();
+
+    standings.sort_by_key(|entry| {
+        let tier = if entry.seat_id == winner_seat_id {
+            0
+        } else if entry.outcome == "forfeited" {
+            3
+        } else if mark_burned_outcome && any_non_burned && entry.is_burned {
+            2
+        } else {
+            1
+        };
+        let drawer_tier = if method == "stock_out" && Some(entry.seat_id) == last_drawer {
+            0
+        } else {
+            1
+        };
+        (tier, entry.deadwood, drawer_tier, entry.hand_count, entry.seat_id)
+    });
+    for (idx, entry) in standings.iter_mut().enumerate() {
+        entry.placement = (idx as i32) + 1;
+    }
+
+    let burned_seat_ids: Vec<u64> = state
+        .public
+        .seats
+        .iter()
+        .filter(|s| s.is_burned)
+        .map(|s| s.seat_id)
+        .collect();
+    finalize_hand(
+        state,
+        winner_seat_id,
+        winner_player_id,
+        method,
+        win_reason,
+        standings,
+        burned_seat_ids,
+    );
+}
+
+fn finalize_hand(
+    state: &mut TongitsState,
+    winner_seat_id: u64,
+    winner_player_id: Option<u64>,
+    method: &str,
+    win_reason: &str,
+    standings: Vec<TongitsStandingEntry>,
+    burned_seat_ids: Vec<u64>,
+) {
+    if let Some(wpid) = winner_player_id {
+        if state.public.streak_player_id == Some(wpid) {
+            state.public.streak_count += 1;
+        } else {
+            state.public.streak_player_id = Some(wpid);
+            state.public.streak_seat_id = Some(winner_seat_id);
+            state.public.streak_count = 1;
+        }
+
+        state.public.hand_history.push(TongitsHandHistoryEntry {
+            hand_number: state.public.hand_number,
+            winner_seat_id,
+            winner_player_id: wpid,
+            win_method: method.to_string(),
+            win_reason: Some(win_reason.to_string()),
+            turn_count: state.public.turn_count,
+            burned_seat_ids: burned_seat_ids.clone(),
+        });
+    }
+
+    let completes_match = !state.public.jackpot_mode || state.public.streak_count >= 2 || method == "forfeit";
+
+    state.public.phase = if completes_match {
+        TongitsPhase::Completed
+    } else {
+        TongitsPhase::HandOver
+    };
     state.public.current_seat_id = None;
+    state.public.fight = None;
     state.public.winner_seat_id = Some(winner_seat_id);
     state.public.winner_player_id = winner_player_id;
     state.public.win_method = Some(method.to_string());
+    state.public.win_reason = Some(win_reason.to_string());
+    state.public.last_hand_burned_seat_ids = burned_seat_ids;
     state.public.standings = standings;
 }
 

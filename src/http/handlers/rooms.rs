@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::events::RoomUpdated;
 use crate::games::cards::Card;
 use crate::games::pusoy_dos::{PusoyDosPublicState, sort_hand};
-use crate::games::tongits::{TongitsPublicState, sort_tongits_hand};
+use crate::games::tongits::{SecretMeld, TongitsPublicState, sort_tongits_hand};
 use crate::games::wordy::{RackGenerator, Wordlist, WordyMySubmission, WordyPublicState};
 use crate::http::handlers::wordy;
 use crate::models::{
@@ -48,6 +48,10 @@ pub struct CompletedTongitsStandingView {
     pub hand_count: usize,
     pub deadwood: u32,
     pub is_burned: bool,
+    pub secret_melds: Vec<SecretMeld>,
+    pub deadwood_cards: Vec<Card>,
+    pub revealed: bool,
+    pub fight_role: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -57,7 +61,11 @@ pub struct CompletedTongitsView {
     pub winner_player_id: Option<u64>,
     pub winner_username: Option<String>,
     pub win_method: Option<String>,
+    pub win_reason: Option<String>,
     pub turn_count: u32,
+    pub jackpot_mode: bool,
+    pub hand_number: u32,
+    pub streak_count: u32,
     pub standings: Vec<CompletedTongitsStandingView>,
     pub ended_at: Option<String>,
 }
@@ -429,6 +437,10 @@ async fn load_last_completed_tongits(room: &Room) -> laravel::Result<Option<Comp
                 hand_count: entry.hand_count,
                 deadwood: entry.deadwood,
                 is_burned: entry.is_burned,
+                secret_melds: entry.secret_melds,
+                deadwood_cards: entry.deadwood_cards,
+                revealed: entry.revealed,
+                fight_role: entry.fight_role,
             }
         })
         .collect();
@@ -444,7 +456,11 @@ async fn load_last_completed_tongits(room: &Room) -> laravel::Result<Option<Comp
         winner_player_id: latest.winner_player_id,
         winner_username,
         win_method: pub_state.win_method,
+        win_reason: pub_state.win_reason,
         turn_count: pub_state.turn_count,
+        jackpot_mode: pub_state.jackpot_mode,
+        hand_number: pub_state.hand_number,
+        streak_count: pub_state.streak_count,
         standings,
         ended_at: latest.ended_at.map(|t| t.to_string()),
     }))

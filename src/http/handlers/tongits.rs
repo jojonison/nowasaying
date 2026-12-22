@@ -1,18 +1,19 @@
 use laravel::auth::Authenticated;
 use laravel::db;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::events::MatchUpdated;
-use crate::games::cards::{Card, Rank, Suit};
+use crate::games::cards::{Card, DeckShuffler, Rank, Suit, standard_deck};
 use crate::games::tongits::{
-    TongitsError, TongitsPhase, TongitsState, apply_discard, apply_draw_stock, apply_expose_meld, apply_pickup_discard,
-    apply_sapaw,
+    FightResponse, MeldKind, TongitsError, TongitsPhase, TongitsState, apply_call_fight, apply_discard,
+    apply_draw_stock, apply_expose_meld, apply_fight_response, apply_pickup_discard, apply_sapaw, deal_next_hand,
+    evaluate_secret_melds,
 };
 use crate::http::handlers::pusoy_dos::CardInput;
 use crate::http::handlers::rooms;
-use crate::models::{GameKind, GameMatch, MatchStatus, Player, Room, Seat, SeatStatus};
+use crate::models::{GameKind, GameMatch, MatchStatus, Player, Room, Seat, SeatStatus, TongitsHandResult, TongitsMeld};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -43,6 +44,13 @@ pub struct SapawInput {
 #[validate(authenticated)]
 pub struct DiscardInput {
     pub card: CardInput,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct FightResponseInput {
+    #[validate(required, one_of(["challenge", "fold"]))]
+    pub decision: String,
 }
 
 pub async fn draw_stock(
@@ -138,9 +146,140 @@ pub async fn discard(
     Ok(redirect!(rooms::show, room.code))
 }
 
+pub async fn fight(
+    Params((raw_code, match_id)): Params<(String, u64)>,
+    player: Authenticated<Player>,
+) -> laravel::Result<Redirect> {
+    let (room, game_match, acting_seat) = load_turn_context(&raw_code, match_id, &player).await?;
+    let state = parse_state(&game_match)?;
+
+    let next_state = match apply_call_fight(state, acting_seat.id) {
+        Ok(s) => s,
+        Err(TongitsError::NotYourTurn) => laravel::abort!(403, "It is not your turn."),
+        Err(err) => invalid!("fight" => err.to_string()),
+    };
+
+    commit_state(room.code.clone(), game_match, next_state, "fight").await?;
+    Ok(redirect!(rooms::show, room.code))
+}
+
+pub async fn fight_response(
+    Params((raw_code, match_id)): Params<(String, u64)>,
+    player: Authenticated<Player>,
+    Valid(form): Valid<FightResponseInput>,
+) -> laravel::Result<Redirect> {
+    let (room, game_match, seats) = load_active_tongits_match(&raw_code, match_id, &player).await?;
+    let Some(acting_seat) = seats.iter().find(|s| s.player_id == player.id).cloned() else {
+        laravel::abort!(403, "Spectators cannot respond to a Fight.");
+    };
+    if acting_seat.status != SeatStatus::Active {
+        laravel::abort!(403, "Your seat is no longer active.");
+    }
+
+    let decision = match form.decision.as_str() {
+        "challenge" => FightResponse::Challenge,
+        "fold" => FightResponse::Fold,
+        _ => invalid!("decision" => "Invalid Fight response."),
+    };
+    let state = parse_state(&game_match)?;
+
+    let next_state = match apply_fight_response(state, acting_seat.id, decision) {
+        Ok(s) => s,
+        Err(TongitsError::NotFightResponder) => laravel::abort!(403, "You are not a responder in this Fight."),
+        Err(err) => invalid!("fight" => err.to_string()),
+    };
+
+    commit_state(room.code.clone(), game_match, next_state, "fight_response").await?;
+    Ok(redirect!(rooms::show, room.code))
+}
+
+pub async fn next_hand(
+    Params((raw_code, match_id)): Params<(String, u64)>,
+    player: Authenticated<Player>,
+    shuffler: Inject<dyn DeckShuffler>,
+) -> laravel::Result<Redirect> {
+    let (room, game_match, seats) = load_active_tongits_match(&raw_code, match_id, &player).await?;
+    let is_seated = seats.iter().any(|s| s.player_id == player.id);
+    if !is_seated && room.host_id != player.id {
+        laravel::abort!(403, "Only a seated Player or the Host can start the next hand.");
+    }
+
+    let state = parse_state(&game_match)?;
+    let mut deck = standard_deck();
+    shuffler.shuffle(&mut deck);
+
+    let next_state = match deal_next_hand(state, deck) {
+        Ok(s) => s,
+        Err(err) => invalid!("hand" => err.to_string()),
+    };
+
+    commit_state(room.code.clone(), game_match, next_state, "next_hand").await?;
+    Ok(redirect!(rooms::show, room.code))
+}
+
 pub fn parse_state(game_match: &GameMatch) -> laravel::Result<TongitsState> {
     serde_json::from_value(game_match.state.clone())
         .map_err(|err| laravel::Error::msg(format!("Corrupt Tongits state: {err}")))
+}
+
+/// Persists structured Tongits hand results and exposed Melds for Stats (#12).
+/// Must be called inside the transaction that transitions a hand to `HandOver` or `Completed`.
+pub async fn persist_hand_records(match_id: u64, state: &TongitsState) -> laravel::Result<()> {
+    if !matches!(state.public.phase, TongitsPhase::HandOver | TongitsPhase::Completed) {
+        return Ok(());
+    }
+    let hand_number = state.public.hand_number as i32;
+    let turn_count = state.public.turn_count as i32;
+    let winner_seat_id = state.public.winner_seat_id;
+    let win_method = state.public.win_method.clone();
+
+    for seat in &state.public.seats {
+        let is_winner = winner_seat_id == Some(seat.seat_id);
+        let cards = state
+            .private
+            .hands
+            .get(&seat.seat_id.to_string())
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        let deadwood = evaluate_secret_melds(cards).deadwood as i32;
+        let row_method = if is_winner { win_method.clone() } else { None };
+
+        create!(TongitsHandResult {
+            match_id,
+            player_id: seat.player_id,
+            hand_number,
+            is_winner,
+            win_method: row_method,
+            is_burned: seat.is_burned,
+            deadwood,
+            turn_count,
+        })
+        .await?;
+    }
+
+    for meld in &state.public.exposed_melds {
+        let Some(owner) = state.public.seats.iter().find(|s| s.seat_id == meld.owner_seat_id) else {
+            continue;
+        };
+        let kind = match meld.kind {
+            MeldKind::Set => "set",
+            MeldKind::Run => "run",
+        };
+        let cards_json = serde_json::to_value(&meld.cards)
+            .map_err(|err| laravel::Error::msg(format!("Failed to serialize Tongits meld cards: {err}")))?;
+
+        create!(TongitsMeld {
+            match_id,
+            player_id: owner.player_id,
+            hand_number,
+            kind,
+            size: meld.cards.len() as i32,
+            cards: cards_json,
+        })
+        .await?;
+    }
+
+    Ok(())
 }
 
 fn parse_card(input: &CardInput) -> laravel::Result<Card> {
@@ -161,12 +300,20 @@ async fn commit_state(
 ) -> laravel::Result<()> {
     let state_json = serde_json::to_value(&next_state)
         .map_err(|err| laravel::Error::msg(format!("Failed to serialize Tongits state: {err}")))?;
+    let hand_finished = matches!(
+        next_state.public.phase,
+        TongitsPhase::HandOver | TongitsPhase::Completed
+    );
     let completed = next_state.public.phase == TongitsPhase::Completed;
     let winner_player_id = next_state.public.winner_player_id;
     let next_seat_id = next_state.public.current_seat_id;
-    let standings = next_state.public.standings;
+    let standings = next_state.public.standings.clone();
 
     db::transaction(async |_| {
+        if hand_finished {
+            persist_hand_records(game_match.id, &next_state).await?;
+        }
+
         if completed {
             let now = laravel::now().timestamp();
             for entry in &standings {
@@ -206,7 +353,11 @@ async fn commit_state(
                 code: room_code,
                 match_id: game_match.id,
                 status: "active".into(),
-                reason: action_reason.into(),
+                reason: if next_state.public.phase == TongitsPhase::HandOver {
+                    "hand_over".into()
+                } else {
+                    action_reason.into()
+                },
             }
             .dispatch()
             .await?;
@@ -217,11 +368,11 @@ async fn commit_state(
     .await
 }
 
-async fn load_turn_context(
+async fn load_active_tongits_match(
     raw_code: &str,
     match_id: u64,
     player: &Authenticated<Player>,
-) -> laravel::Result<(Room, GameMatch, Seat)> {
+) -> laravel::Result<(Room, GameMatch, Vec<Seat>)> {
     let Some(room) = Room::find_open_by_code(raw_code).await? else {
         laravel::abort!(404, "Room not found or closed.");
     };
@@ -244,6 +395,16 @@ async fn load_turn_context(
     }
 
     let seats = game_match.seats_in_order().await?;
+    Ok((room, game_match, seats))
+}
+
+async fn load_turn_context(
+    raw_code: &str,
+    match_id: u64,
+    player: &Authenticated<Player>,
+) -> laravel::Result<(Room, GameMatch, Seat)> {
+    let (room, game_match, seats) = load_active_tongits_match(raw_code, match_id, player).await?;
+
     let Some(acting_seat) = seats.iter().find(|s| s.player_id == player.id).cloned() else {
         laravel::abort!(403, "Spectators cannot play in an active match.");
     };

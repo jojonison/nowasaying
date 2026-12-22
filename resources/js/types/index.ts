@@ -231,8 +231,31 @@ export interface CompletedWordyMatchView {
 }
 
 export type TongitsMeldKind = 'set' | 'run';
-export type TongitsPhase = 'playing' | 'completed';
+export type TongitsPhase = 'playing' | 'fighting' | 'hand_over' | 'completed';
 export type TongitsTurnPhase = 'draw' | 'play';
+export type TongitsFightResponse = 'pending' | 'challenge' | 'fold';
+
+export interface TongitsSecretMeld {
+    kind: TongitsMeldKind;
+    cards: PlayingCardData[];
+}
+
+export interface TongitsFightState {
+    caller_seat_id: number;
+    caller_player_id: number;
+    responses: Record<string, TongitsFightResponse>;
+    response_order: number[];
+}
+
+export interface TongitsHandHistoryEntry {
+    hand_number: number;
+    winner_seat_id: number;
+    winner_player_id: number;
+    win_method: string;
+    win_reason: string | null;
+    turn_count: number;
+    burned_seat_ids: number[];
+}
 
 export interface TongitsExposedMeld {
     id: string;
@@ -268,6 +291,10 @@ export interface TongitsStandingEntry {
     hand_count: number;
     deadwood: number;
     is_burned: boolean;
+    secret_melds: TongitsSecretMeld[];
+    deadwood_cards: PlayingCardData[];
+    revealed: boolean;
+    fight_role: string | null;
 }
 
 export interface TongitsPublicState {
@@ -287,8 +314,16 @@ export interface TongitsPublicState {
     winner_seat_id: number | null;
     winner_player_id: number | null;
     win_method: string | null;
+    win_reason: string | null;
     turn_count: number;
     jackpot_mode: boolean;
+    hand_number: number;
+    streak_player_id: number | null;
+    streak_seat_id: number | null;
+    streak_count: number;
+    hand_history: TongitsHandHistoryEntry[];
+    last_hand_burned_seat_ids: number[];
+    fight: TongitsFightState | null;
     standings: TongitsStandingEntry[];
 }
 
@@ -301,6 +336,10 @@ export interface CompletedTongitsStandingView {
     handCount: number;
     deadwood: number;
     isBurned: boolean;
+    secretMelds: TongitsSecretMeld[];
+    deadwoodCards: PlayingCardData[];
+    revealed: boolean;
+    fightRole: string | null;
 }
 
 export interface CompletedTongitsView {
@@ -308,7 +347,11 @@ export interface CompletedTongitsView {
     winnerPlayerId: number | null;
     winnerUsername: string | null;
     winMethod: string | null;
+    winReason: string | null;
     turnCount: number;
+    jackpotMode: boolean;
+    handNumber: number;
+    streakCount: number;
     standings: CompletedTongitsStandingView[];
     endedAt: string | null;
 }
