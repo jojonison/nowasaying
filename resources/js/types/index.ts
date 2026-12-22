@@ -312,3 +312,112 @@ export interface CompletedTongitsView {
     standings: CompletedTongitsStandingView[];
     endedAt: string | null;
 }
+
+export type StatsPeriod = 'all' | 'today';
+export type StatsTab = 'overall' | 'wordy' | 'pusoy_dos' | 'tongits';
+
+export interface MatchPlayerSummary {
+    playerId: number;
+    username: string;
+    placement: number | null;
+    outcome: string | null;
+    isWinner: boolean;
+}
+
+export interface RecentMatchView {
+    id: number;
+    game: GameKind;
+    gameLabel: string;
+    roomCode: string;
+    winnerId: number | null;
+    winnerUsername: string | null;
+    playerCount: number;
+    endedAt: string;
+    players: MatchPlayerSummary[];
+}
+
+export interface OverallSummary {
+    totalMatches: number;
+    activePlayers: number;
+    wordyMatches: number;
+    pusoyDosMatches: number;
+    tongitsMatches: number;
+}
+
+export interface OverallLeaderboardRow {
+    rank: number;
+    playerId: number;
+    username: string;
+    matchesPlayed: number;
+    wins: number;
+    winRate: number;
+}
+
+export interface OverallStatsView {
+    summary: OverallSummary;
+    leaderboard: OverallLeaderboardRow[];
+    recentMatches: RecentMatchView[];
+}
+
+export interface WordySummary {
+    totalMatches: number;
+    totalSubmissions: number;
+    totalValidSubmissions: number;
+    avgValidWordLength: number;
+    validAccuracyPct: number;
+}
+
+export interface WordyLeaderboardRow {
+    rank: number;
+    playerId: number;
+    username: string;
+    matchWins: number;
+    matchesPlayed: number;
+    roundWins: number;
+    validSubmissions: number;
+    totalSubmissions: number;
+    avgValidWordLength: number;
+    validAccuracyPct: number;
+}
+
+export interface WordyLongestWordRow {
+    rank: number;
+    word: string;
+    length: number;
+    playerId: number;
+    username: string;
+    achievedAt: string;
+}
+
+export interface WordyStatsView {
+    summary: WordySummary;
+    leaderboard: WordyLeaderboardRow[];
+    topLongestWords: WordyLongestWordRow[];
+}
+
+export interface PlayerOverallRecord {
+    matchesPlayed: number;
+    wins: number;
+    losses: number;
+    winRate: number;
+}
+
+export interface PlayerGameBreakdown {
+    game: GameKind;
+    gameLabel: string;
+    matchesPlayed: number;
+    wins: number;
+    winRate: number;
+}
+
+export interface PlayerWordyHighlights {
+    matchesPlayed: number;
+    matchWins: number;
+    roundWins: number;
+    longestValidWord: string | null;
+    longestValidWordLength: number | null;
+    avgValidWordLength: number;
+    validSubmissions: number;
+    totalSubmissions: number;
+    validAccuracyPct: number;
+}

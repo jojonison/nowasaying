@@ -1,0 +1,281 @@
+<script lang="ts">
+    import { Link, router } from '@inertiajs/svelte';
+    import { ArrowLeft, Club, Layers, Sparkles, Trophy, Type, User } from '@lucide/svelte';
+    import { Badge } from '@/components/ui/badge';
+    import { Button } from '@/components/ui/button';
+    import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+    import AppLayout from '@/layouts/AppLayout.svelte';
+    import type {
+        AuthPlayer,
+        PlayerGameBreakdown,
+        PlayerOverallRecord,
+        PlayerWordyHighlights,
+        RecentMatchView,
+        StatsPeriod,
+    } from '@/types';
+
+    interface Props {
+        period: StatsPeriod;
+        profile: AuthPlayer;
+        overall: PlayerOverallRecord;
+        gameBreakdown: PlayerGameBreakdown[];
+        wordyHighlights: PlayerWordyHighlights;
+        pusoyDosHighlights: unknown;
+        tongitsHighlights: unknown;
+        recentMatches: RecentMatchView[];
+    }
+
+    let {
+        period,
+        profile,
+        overall,
+        gameBreakdown,
+        wordyHighlights,
+        pusoyDosHighlights,
+        tongitsHighlights,
+        recentMatches,
+    }: Props = $props();
+
+    function switchPeriod(nextPeriod: StatsPeriod) {
+        router.get(
+            `/players/${profile.id}`,
+            { period: nextPeriod },
+            { preserveState: true, preserveScroll: true },
+        );
+    }
+
+    function formatShortDateTime(iso: string): string {
+        const parsed = new Date(iso);
+        if (Number.isNaN(parsed.getTime())) {
+            return iso;
+        }
+        return parsed.toLocaleString(undefined, {
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+        });
+    }
+</script>
+
+<AppLayout title={`${profile.username} · Stats`}>
+    <div class="flex flex-col gap-6">
+        <div class="flex flex-col gap-4">
+            <Link
+                href="/stats"
+                class="text-muted-foreground hover:text-foreground inline-flex w-fit items-center gap-1.5 text-sm transition-colors"
+            >
+                <ArrowLeft class="size-4" aria-hidden="true" />
+                Back to Stats
+            </Link>
+
+            <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+                <div class="flex items-center gap-3">
+                    <span
+                        class="bg-felt text-felt-foreground flex size-12 shrink-0 items-center justify-center rounded-full shadow-xs"
+                    >
+                        <User class="size-6" aria-hidden="true" />
+                    </span>
+                    <div class="flex flex-col gap-0.5">
+                        <Badge variant="secondary" class="w-fit text-[11px]">Player Profile</Badge>
+                        <h1 class="font-serif text-3xl tracking-tight sm:text-4xl">{profile.username}</h1>
+                    </div>
+                </div>
+
+                <div
+                    role="group"
+                    aria-label="Time period filter"
+                    class="bg-muted inline-flex w-fit items-center rounded-lg border p-1"
+                >
+                    <Button
+                        variant={period === 'all' ? 'default' : 'ghost'}
+                        size="sm"
+                        onclick={() => switchPeriod('all')}
+                        aria-pressed={period === 'all'}
+                    >
+                        All-Time
+                    </Button>
+                    <Button
+                        variant={period === 'today' ? 'default' : 'ghost'}
+                        size="sm"
+                        onclick={() => switchPeriod('today')}
+                        aria-pressed={period === 'today'}
+                    >
+                        Today
+                    </Button>
+                </div>
+            </div>
+        </div>
+
+        <section class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Card class="gap-1 py-4">
+                <CardHeader class="px-4 pb-0">
+                    <CardDescription>Matches Played</CardDescription>
+                </CardHeader>
+                <CardContent class="px-4">
+                    <p class="text-2xl font-semibold tabular-nums">{overall.matchesPlayed}</p>
+                </CardContent>
+            </Card>
+            <Card class="gap-1 py-4">
+                <CardHeader class="px-4 pb-0">
+                    <CardDescription>Wins</CardDescription>
+                </CardHeader>
+                <CardContent class="px-4">
+                    <p class="text-2xl font-semibold tabular-nums">{overall.wins}</p>
+                </CardContent>
+            </Card>
+            <Card class="gap-1 py-4">
+                <CardHeader class="px-4 pb-0">
+                    <CardDescription>Losses</CardDescription>
+                </CardHeader>
+                <CardContent class="px-4">
+                    <p class="text-2xl font-semibold tabular-nums">{overall.losses}</p>
+                </CardContent>
+            </Card>
+            <Card class="gap-1 py-4">
+                <CardHeader class="px-4 pb-0">
+                    <CardDescription>Win Rate</CardDescription>
+                </CardHeader>
+                <CardContent class="px-4">
+                    <p class="text-2xl font-semibold tabular-nums">{overall.winRate.toFixed(1)}%</p>
+                </CardContent>
+            </Card>
+        </section>
+
+        <section class="grid gap-4 sm:grid-cols-3">
+            {#each gameBreakdown as entry (entry.game)}
+                <Card class="gap-3 py-5">
+                    <CardHeader class="px-5">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="bg-secondary text-secondary-foreground flex size-9 items-center justify-center rounded-lg">
+                                {#if entry.game === 'pusoy_dos'}
+                                    <Club class="size-4.5" aria-hidden="true" />
+                                {:else if entry.game === 'tongits'}
+                                    <Layers class="size-4.5" aria-hidden="true" />
+                                {:else}
+                                    <Type class="size-4.5" aria-hidden="true" />
+                                {/if}
+                            </span>
+                            <Badge variant="outline" class="tabular-nums">{entry.winRate.toFixed(1)}% win</Badge>
+                        </div>
+                        <CardTitle class="text-base">{entry.gameLabel}</CardTitle>
+                    </CardHeader>
+                    <CardContent class="flex items-center justify-between px-5 text-sm">
+                        <span class="text-muted-foreground">
+                            {entry.matchesPlayed} {entry.matchesPlayed === 1 ? 'match' : 'matches'}
+                        </span>
+                        <span class="font-semibold tabular-nums">{entry.wins} wins</span>
+                    </CardContent>
+                </Card>
+            {/each}
+        </section>
+
+        <section class="grid gap-6 lg:grid-cols-5">
+            <Card class="gap-4 py-5 lg:col-span-2">
+                <CardHeader class="px-5">
+                    <CardTitle class="flex items-center gap-2 text-lg">
+                        <Sparkles class="size-4 text-amber-500" aria-hidden="true" />
+                        Personal Highlights
+                    </CardTitle>
+                    <CardDescription>
+                        Wordy performance ({period === 'all' ? 'All-Time' : 'Today UTC'}).
+                    </CardDescription>
+                </CardHeader>
+                <CardContent class="flex flex-col gap-3 px-5">
+                    <div class="bg-muted/30 flex items-center justify-between rounded-lg border p-3 text-sm">
+                        <span class="text-muted-foreground">Longest Valid Word</span>
+                        {#if wordyHighlights.longestValidWord}
+                            <span class="font-mono font-semibold uppercase">
+                                {wordyHighlights.longestValidWord}
+                                <span class="text-muted-foreground ml-1 font-sans text-xs font-normal">
+                                    ({wordyHighlights.longestValidWordLength})
+                                </span>
+                            </span>
+                        {:else}
+                            <span class="text-muted-foreground">—</span>
+                        {/if}
+                    </div>
+                    <div class="bg-muted/30 flex items-center justify-between rounded-lg border p-3 text-sm">
+                        <span class="text-muted-foreground">Wordy Round Wins</span>
+                        <span class="font-semibold tabular-nums">{wordyHighlights.roundWins}</span>
+                    </div>
+                    <div class="bg-muted/30 flex items-center justify-between rounded-lg border p-3 text-sm">
+                        <span class="text-muted-foreground">Avg Valid Length</span>
+                        <span class="font-semibold tabular-nums">
+                            {wordyHighlights.avgValidWordLength.toFixed(1)} letters
+                        </span>
+                    </div>
+                    <div class="bg-muted/30 flex items-center justify-between rounded-lg border p-3 text-sm">
+                        <span class="text-muted-foreground">Submission Accuracy</span>
+                        <span class="font-semibold tabular-nums">
+                            {wordyHighlights.validAccuracyPct.toFixed(1)}%
+                            <span class="text-muted-foreground ml-1 text-xs font-normal">
+                                ({wordyHighlights.validSubmissions}/{wordyHighlights.totalSubmissions})
+                            </span>
+                        </span>
+                    </div>
+
+                    {#if pusoyDosHighlights}
+                        <div class="text-muted-foreground rounded-lg border border-dashed p-3 text-xs">
+                            Pusoy Dos highlights ready.
+                        </div>
+                    {/if}
+                    {#if tongitsHighlights}
+                        <div class="text-muted-foreground rounded-lg border border-dashed p-3 text-xs">
+                            Tongits highlights ready.
+                        </div>
+                    {/if}
+                </CardContent>
+            </Card>
+
+            <Card class="gap-4 py-5 lg:col-span-3">
+                <CardHeader class="px-5">
+                    <CardTitle class="flex items-center gap-2 text-lg">
+                        <Trophy class="size-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                        Recent Completed Matches
+                    </CardTitle>
+                    <CardDescription>Latest finished matches featuring {profile.username}.</CardDescription>
+                </CardHeader>
+                <CardContent class="px-5">
+                    {#if recentMatches.length === 0}
+                        <p class="text-muted-foreground rounded-lg border border-dashed py-8 text-center text-sm">
+                            No completed matches in this period yet.
+                        </p>
+                    {:else}
+                        <ul class="flex flex-col gap-3">
+                            {#each recentMatches as match (match.id)}
+                                <li class="bg-muted/30 flex flex-col gap-2 rounded-lg border p-3 text-sm">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <div class="flex items-center gap-2">
+                                            <Badge variant="outline">{match.gameLabel}</Badge>
+                                            <Badge variant={match.winnerId === profile.id ? 'default' : 'secondary'}>
+                                                {match.winnerId === profile.id ? 'Won' : 'Played'}
+                                            </Badge>
+                                            <span class="text-muted-foreground font-mono text-xs">
+                                                {match.roomCode}
+                                            </span>
+                                        </div>
+                                        <span class="text-muted-foreground text-xs">
+                                            {formatShortDateTime(match.endedAt)}
+                                        </span>
+                                    </div>
+                                    <div class="flex flex-wrap items-center gap-2 text-xs">
+                                        <span class="text-muted-foreground">Players:</span>
+                                        {#each match.players as p (p.playerId)}
+                                            <Link
+                                                href={`/players/${p.playerId}`}
+                                                class={`underline-offset-4 hover:underline ${p.isWinner ? 'text-foreground font-semibold' : 'text-muted-foreground hover:text-foreground'}`}
+                                            >
+                                                {p.username}{p.isWinner ? ' ★' : ''}
+                                            </Link>
+                                        {/each}
+                                    </div>
+                                </li>
+                            {/each}
+                        </ul>
+                    {/if}
+                </CardContent>
+            </Card>
+        </section>
+    </div>
+</AppLayout>

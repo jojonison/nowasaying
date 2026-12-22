@@ -1,3 +1,4 @@
+pub mod players;
 pub mod pusoy_dos;
 pub mod registrations;
 pub mod room_matches;
@@ -7,6 +8,7 @@ pub mod room_settings;
 pub mod rooms;
 pub mod seat_overrides;
 pub mod sessions;
+pub mod stats;
 pub mod tongits;
 pub mod welcome;
 pub mod wordy;

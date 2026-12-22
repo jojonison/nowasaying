@@ -2,8 +2,8 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    pusoy_dos, registrations, room_matches, room_memberships, room_messages, room_settings, rooms, seat_overrides,
-    sessions, tongits, welcome, wordy,
+    players, pusoy_dos, registrations, room_matches, room_memberships, room_messages, room_settings, rooms,
+    seat_overrides, sessions, stats, tongits, welcome, wordy,
 };
 
 pub fn routes(route: &mut Router) {
@@ -18,6 +18,9 @@ pub fn routes(route: &mut Router) {
 
     route.middleware(Authenticate).group(|route| {
         route.post("/logout", sessions::destroy);
+
+        route.get("/stats", stats::index);
+        route.get("/players/{player}", players::show);
 
         route.post("/rooms", rooms::store);
         route.post("/rooms/join", room_memberships::store);
