@@ -94,3 +94,66 @@ export interface RoomView {
     minPlayers: number;
     maxPlayers: number;
 }
+
+export type WordyPhase = 'playing' | 'between_rounds' | 'completed';
+
+export type WordyInvalidReason = 'empty' | 'invalid_characters' | 'too_short' | 'not_in_rack' | 'not_in_wordlist';
+
+export type WordyTieReason = 'no_valid_words' | 'tied_longest';
+
+export interface WordySubmissionResult {
+    playerId: number;
+    word: string;
+    length: number;
+    isValid: boolean;
+    isWinner: boolean;
+    invalidReason: WordyInvalidReason | null;
+}
+
+export interface WordyRoundResult {
+    roundNumber: number;
+    rack: string[];
+    winnerPlayerId: number | null;
+    winningWord: string | null;
+    isTied: boolean;
+    tieReason: WordyTieReason | null;
+    results: WordySubmissionResult[];
+}
+
+export interface WordyStandingsEntry {
+    playerId: number;
+    score: number;
+    placement: number;
+    isForfeited: boolean;
+    outcome: string;
+}
+
+export interface WordyPublicState {
+    phase: WordyPhase;
+    roundNumber: number;
+    rack: string[];
+    settings: WordySettings;
+    roundStartedAtMs: number;
+    roundEndsAtMs: number;
+    graceEndsAtMs: number;
+    nextRoundAtMs: number | null;
+    scores: Record<string, number>;
+    activePlayerIds: number[];
+    lockedPlayerIds: number[];
+    submittedCount: number;
+    readyPlayerIds: number[];
+    lastRound: WordyRoundResult | null;
+    winnerPlayerId: number | null;
+    standings: WordyStandingsEntry[];
+}
+
+export interface WordyMySubmission {
+    word: string;
+    locked: boolean;
+}
+
+export interface CompletedWordyMatchView {
+    id: number;
+    state: WordyPublicState;
+    seats: SeatView[];
+}

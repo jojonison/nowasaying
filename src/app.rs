@@ -1,6 +1,10 @@
+use std::sync::Arc;
+
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
+use crate::config::services::WordyConfig;
+use crate::games::wordy::{DefaultRackGenerator, RackGenerator, Wordlist, WordlistService};
 use crate::http::middleware::{HandleInertiaRequests, example_middleware};
 use crate::models::Player;
 use crate::routes;
@@ -11,6 +15,14 @@ pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
+        .with_services(|app| {
+            app.singleton_as(async |app| {
+                let dir = app.config().section::<WordyConfig>().wordlists_dir.clone();
+                let service = WordlistService::load_from_dir(dir)?;
+                Ok(Arc::new(service) as Arc<dyn Wordlist>)
+            });
+            app.singleton_as(async |_app| Ok(Arc::new(DefaultRackGenerator::new()) as Arc<dyn RackGenerator>));
+        })
         .with_auth(|auth, _| {
             auth.session::<model::Users<Player>>();
         })
@@ -26,6 +38,10 @@ pub fn configure() -> ApplicationBuilder {
                 web.append(inertia::middleware(HandleInertiaRequests))
                     .append(example_middleware);
             });
+        })
+        .booted(async |app| {
+            app.resolve::<dyn Wordlist>().await?;
+            Ok(())
         })
 }
 

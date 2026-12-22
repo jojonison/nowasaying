@@ -24,8 +24,18 @@
     import { Input } from '@/components/ui/input';
     import { Label } from '@/components/ui/label';
     import { Separator } from '@/components/ui/separator';
+    import WordyBoard from '@/components/games/WordyBoard.svelte';
     import AppLayout from '@/layouts/AppLayout.svelte';
-    import type { GameKind, RoomMembershipRole, RoomSettings, RoomView } from '@/types';
+    import type {
+        AuthProps,
+        CompletedWordyMatchView,
+        GameKind,
+        RoomMembershipRole,
+        RoomSettings,
+        RoomView,
+        WordyMySubmission,
+        WordyPublicState,
+    } from '@/types';
 
     interface PresenceMember {
         id: number;
@@ -40,9 +50,25 @@
         isHost: boolean;
         myRole: RoomMembershipRole;
         mySeatId: number | null;
+        wordyState: WordyPublicState | null;
+        myWordySubmission: WordyMySubmission | null;
+        completedWordyMatch: CompletedWordyMatchView | null;
     }
 
-    let { room, qrSvg, roomUrl, isHost, myRole, mySeatId }: Props = $props();
+    let {
+        room,
+        qrSvg,
+        roomUrl,
+        isHost,
+        myRole,
+        mySeatId,
+        wordyState,
+        myWordySubmission,
+        completedWordyMatch,
+    }: Props = $props();
+
+    let dismissedCompletedMatchId = $state<number | null>(null);
+    const authPlayer = $derived((page.props.auth as AuthProps | undefined)?.player ?? null);
 
     let copied = $state<'code' | 'url' | null>(null);
     let onlineIds = $state<number[]>([]);
@@ -91,7 +117,17 @@
 
         const channel = echo().join(channelName);
         const reloadRoom = () => {
-            router.reload({ only: ['room', 'isHost', 'myRole', 'mySeatId'] });
+            router.reload({
+                only: [
+                    'room',
+                    'isHost',
+                    'myRole',
+                    'mySeatId',
+                    'wordyState',
+                    'myWordySubmission',
+                    'completedWordyMatch',
+                ],
+            });
         };
 
         channel
@@ -108,7 +144,8 @@
                 onlineIds = onlineIds.filter((id) => id !== member.id);
             })
             .listen('RoomUpdated', reloadRoom)
-            .listen('MatchUpdated', reloadRoom);
+            .listen('MatchUpdated', reloadRoom)
+            .listen('WordyUpdated', reloadRoom);
 
         return () => {
             echo().leave(channelName);
@@ -289,15 +326,28 @@
                             {/if}
                         </CardHeader>
                         <CardContent class="flex flex-col gap-4">
-                            <div class="bg-felt/10 border-felt/20 rounded-xl border border-dashed p-5 text-center">
-                                <p class="text-sm font-medium">
-                                    Active {activeMatch.gameLabel} table ready
-                                </p>
-                                <p class="text-muted-foreground mt-1 text-xs">
-                                    Game engine mount slot · Match #{activeMatch.id} ·
-                                    {mySeatId ? `Your Seat #${mySeatId}` : 'Spectator view'}
-                                </p>
-                            </div>
+                            {#if activeMatch.game === 'wordy' && wordyState}
+                                <WordyBoard
+                                    roomCode={room.code}
+                                    matchId={activeMatch.id}
+                                    state={wordyState}
+                                    seats={activeMatch.seats}
+                                    myPlayerId={authPlayer?.id ?? null}
+                                    {mySeatId}
+                                    mySubmission={myWordySubmission}
+                                    isSpectator={myRole === 'spectator'}
+                                />
+                            {:else}
+                                <div class="bg-felt/10 border-felt/20 rounded-xl border border-dashed p-5 text-center">
+                                    <p class="text-sm font-medium">
+                                        Active {activeMatch.gameLabel} table ready
+                                    </p>
+                                    <p class="text-muted-foreground mt-1 text-xs">
+                                        Game engine mount slot · Match #{activeMatch.id} ·
+                                        {mySeatId ? `Your Seat #${mySeatId}` : 'Spectator view'}
+                                    </p>
+                                </div>
+                            {/if}
 
                             <div class="flex flex-col gap-2">
                                 <h3 class="text-sm font-medium">Seats</h3>
@@ -364,6 +414,19 @@
                         </CardContent>
                     </Card>
                 {:else}
+                    {#if completedWordyMatch && dismissedCompletedMatchId !== completedWordyMatch.id}
+                        <WordyBoard
+                            roomCode={room.code}
+                            matchId={completedWordyMatch.id}
+                            state={completedWordyMatch.state}
+                            seats={completedWordyMatch.seats}
+                            myPlayerId={authPlayer?.id ?? null}
+                            mySeatId={null}
+                            mySubmission={null}
+                            isSpectator={myRole === 'spectator'}
+                            onBackToLobby={() => (dismissedCompletedMatchId = completedWordyMatch.id)}
+                        />
+                    {/if}
                     <Card>
                         <CardHeader>
                             <div class="flex items-center justify-between gap-2">

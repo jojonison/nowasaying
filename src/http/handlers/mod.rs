@@ -6,3 +6,4 @@ pub mod rooms;
 pub mod seat_overrides;
 pub mod sessions;
 pub mod welcome;
+pub mod wordy;
