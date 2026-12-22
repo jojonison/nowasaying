@@ -1,6 +1,7 @@
 pub mod registrations;
 pub mod room_matches;
 pub mod room_memberships;
+pub mod room_messages;
 pub mod room_settings;
 pub mod rooms;
 pub mod seat_overrides;

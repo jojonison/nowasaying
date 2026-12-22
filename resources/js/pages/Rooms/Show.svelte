@@ -9,7 +9,6 @@
         Crown,
         Eye,
         LogOut,
-        MessageSquare,
         Play,
         QrCode,
         Settings2,
@@ -18,6 +17,7 @@
         UserMinus,
         Users,
     } from '@lucide/svelte';
+    import RoomChat from '@/components/room/RoomChat.svelte';
     import { Badge } from '@/components/ui/badge';
     import { Button, buttonVariants } from '@/components/ui/button';
     import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -25,7 +25,14 @@
     import { Label } from '@/components/ui/label';
     import { Separator } from '@/components/ui/separator';
     import AppLayout from '@/layouts/AppLayout.svelte';
-    import type { GameKind, RoomMembershipRole, RoomSettings, RoomView } from '@/types';
+    import type {
+        AuthProps,
+        GameKind,
+        RoomMembershipRole,
+        RoomMessageSummary,
+        RoomSettings,
+        RoomView,
+    } from '@/types';
 
     interface PresenceMember {
         id: number;
@@ -40,9 +47,11 @@
         isHost: boolean;
         myRole: RoomMembershipRole;
         mySeatId: number | null;
+        messages: RoomMessageSummary[];
     }
 
-    let { room, qrSvg, roomUrl, isHost, myRole, mySeatId }: Props = $props();
+    let { room, qrSvg, roomUrl, isHost, myRole, mySeatId, messages: initialMessages }: Props =
+        $props();
 
     let copied = $state<'code' | 'url' | null>(null);
     let onlineIds = $state<number[]>([]);
@@ -50,6 +59,8 @@
     let savingSettings = $state(false);
     let settingsSaved = $state(false);
     let launching = $state(false);
+    let chatMessages = $state<RoomMessageSummary[]>([]);
+    let seededRoomCode: string | null = null;
 
     let selectedGame = $state<GameKind>('wordy');
     let settingsDraft = $state<RoomSettings>({
@@ -64,6 +75,16 @@
     });
 
     const pageErrors = $derived((page.props.errors as Record<string, string> | undefined) ?? {});
+    const currentPlayerId = $derived(
+        ((page.props.auth as AuthProps | undefined)?.player?.id) ?? null,
+    );
+
+    function mergeMessage(incoming: RoomMessageSummary) {
+        if (chatMessages.some((msg) => msg.id === incoming.id)) {
+            return;
+        }
+        chatMessages = [...chatMessages, incoming].sort((a, b) => a.id - b.id);
+    }
 
     const gameOptions: { id: GameKind; label: string; range: string }[] = [
         { id: 'wordy', label: 'Wordy', range: '2–12 Players' },
@@ -78,6 +99,13 @@
             pusoy_dos: { ...room.settings.pusoy_dos },
             tongits: { ...room.settings.tongits },
         };
+    });
+
+    $effect(() => {
+        if (seededRoomCode !== room.code) {
+            seededRoomCode = room.code;
+            chatMessages = [...initialMessages];
+        }
     });
 
     $effect(() => {
@@ -108,7 +136,15 @@
                 onlineIds = onlineIds.filter((id) => id !== member.id);
             })
             .listen('RoomUpdated', reloadRoom)
-            .listen('MatchUpdated', reloadRoom);
+            .listen('MatchUpdated', reloadRoom)
+            .listen(
+                'RoomMessageSent',
+                (event: { code?: string; message?: RoomMessageSummary }) => {
+                    if (event?.message) {
+                        mergeMessage(event.message);
+                    }
+                },
+            );
 
         return () => {
             echo().leave(channelName);
@@ -611,15 +647,12 @@
                     </CardContent>
                 </Card>
 
-                <Card class="border-dashed">
-                    <CardHeader class="gap-1">
-                        <CardTitle class="flex items-center gap-2 text-base">
-                            <MessageSquare class="size-4" aria-hidden="true" />
-                            Room Chat
-                        </CardTitle>
-                        <CardDescription>Collapsible chat panel slot.</CardDescription>
-                    </CardHeader>
-                </Card>
+                <RoomChat
+                    roomCode={room.code}
+                    messages={chatMessages}
+                    {currentPlayerId}
+                    onMessageSent={mergeMessage}
+                />
             </aside>
         </div>
     </div>

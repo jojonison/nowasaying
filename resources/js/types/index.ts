@@ -80,6 +80,14 @@ export interface ActiveMatchView {
     state: Record<string, unknown>;
 }
 
+export interface RoomMessageSummary {
+    id: number;
+    playerId: number;
+    username: string;
+    body: string;
+    createdAt: string;
+}
+
 export interface RoomView {
     id: number;
     code: string;
