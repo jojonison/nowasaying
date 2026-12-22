@@ -1,14 +1,20 @@
 <script lang="ts">
+    import { Link, page } from '@inertiajs/svelte';
     import { Club, Layers, Smartphone, Type, Users, Wifi } from '@lucide/svelte';
     import { Badge } from '@/components/ui/badge';
+    import { buttonVariants } from '@/components/ui/button';
     import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
     import AppLayout from '@/layouts/AppLayout.svelte';
+    import type { AuthProps } from '@/types';
 
     interface Props {
         laravelVersion: string;
     }
 
     let { laravelVersion }: Props = $props();
+
+    const auth = $derived((page.props.auth as AuthProps | undefined) ?? { player: null });
+    const player = $derived(auth.player);
 
     const games = [
         {
@@ -49,6 +55,27 @@
                     Nowasaying brings your living room together for quick rounds of Wordy, Pusoy Dos, and Tongits
                     over local Wi-Fi. Every device gets live updates and keeps its own stats across game nights.
                 </p>
+
+                {#if player}
+                    <p class="pt-1 text-sm font-medium text-white">
+                        Signed in as <span class="underline decoration-white/40 underline-offset-4">{player.username}</span>. Ready for the next game night.
+                    </p>
+                {:else}
+                    <div class="flex flex-wrap items-center gap-3 pt-1">
+                        <Link
+                            href="/register"
+                            class={buttonVariants({ variant: 'secondary', size: 'default' })}
+                        >
+                            Create player profile
+                        </Link>
+                        <Link
+                            href="/login"
+                            class="inline-flex h-9 items-center justify-center rounded-md border border-white/30 px-4 text-sm font-medium text-white transition-colors hover:bg-white/10"
+                        >
+                            Log in
+                        </Link>
+                    </div>
+                {/if}
 
                 <div class="flex flex-wrap items-center gap-4 pt-2 text-xs text-white/80 sm:text-sm">
                     <span class="inline-flex items-center gap-1.5">

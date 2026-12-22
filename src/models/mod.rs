@@ -1,3 +1,3 @@
-mod user;
+mod player;
 
-pub use user::{User, UserFactory};
+pub use player::{Player, PlayerFactory, PlayerSummary};
