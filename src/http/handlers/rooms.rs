@@ -7,8 +7,8 @@ use serde::Serialize;
 
 use crate::events::RoomUpdated;
 use crate::models::{
-    GameKind, GameMatch, MatchStatus, Player, PlayerSummary, Room, RoomMembership, RoomMembershipRole, RoomSettings,
-    RoomStatus, Seat, SeatStatus,
+    GameKind, GameMatch, MatchStatus, Player, PlayerSummary, RECENT_ROOM_MESSAGES_LIMIT, Room, RoomMembership,
+    RoomMembershipRole, RoomMessage, RoomSettings, RoomStatus, Seat, SeatStatus,
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -162,6 +162,7 @@ pub async fn show(
 
     let (membership, active_match) = ensure_membership(&room, player.id).await?;
     let members = load_members(&room).await?;
+    let messages = RoomMessage::recent_for_room(room.id, RECENT_ROOM_MESSAGES_LIMIT).await?;
     let active_match_view = match active_match {
         Some(game_match) => Some(build_active_match_view(&game_match).await?),
         None => None,
@@ -200,6 +201,7 @@ pub async fn show(
             isHost => is_host,
             myRole => my_role,
             mySeatId => my_seat_id,
+            messages => messages,
         },
     ))
 }

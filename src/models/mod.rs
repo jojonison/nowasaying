@@ -1,6 +1,7 @@
 mod game_match;
 mod player;
 mod room;
+mod room_message;
 
 pub use game_match::{GameMatch, MatchStatus, Seat, SeatStatus};
 pub use player::{Player, PlayerFactory, PlayerSummary};
@@ -8,3 +9,4 @@ pub use room::{
     GameKind, PusoyDosSettings, Room, RoomFactory, RoomMembership, RoomMembershipRole, RoomPolicy, RoomSettings,
     RoomStatus, TongitsSettings, WordySettings,
 };
+pub use room_message::{MAX_ROOM_MESSAGE_LEN, RECENT_ROOM_MESSAGES_LIMIT, RoomMessage, RoomMessageSummary};
