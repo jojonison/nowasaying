@@ -7,5 +7,6 @@ pub mod room_settings;
 pub mod rooms;
 pub mod seat_overrides;
 pub mod sessions;
+pub mod tongits;
 pub mod welcome;
 pub mod wordy;

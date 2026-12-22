@@ -3,7 +3,7 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     pusoy_dos, registrations, room_matches, room_memberships, room_messages, room_settings, rooms, seat_overrides,
-    sessions, welcome, wordy,
+    sessions, tongits, welcome, wordy,
 };
 
 pub fn routes(route: &mut Router) {
@@ -30,6 +30,14 @@ pub fn routes(route: &mut Router) {
         route.post("/rooms/{code}/matches/{match}/abort", room_matches::abort);
         route.post("/rooms/{code}/matches/{match}/pusoy-dos/play", pusoy_dos::play);
         route.post("/rooms/{code}/matches/{match}/pusoy-dos/pass", pusoy_dos::pass);
+        route.post("/rooms/{code}/matches/{match}/tongits/draw-stock", tongits::draw_stock);
+        route.post(
+            "/rooms/{code}/matches/{match}/tongits/pickup-discard",
+            tongits::pickup_discard,
+        );
+        route.post("/rooms/{code}/matches/{match}/tongits/meld", tongits::meld);
+        route.post("/rooms/{code}/matches/{match}/tongits/sapaw", tongits::sapaw);
+        route.post("/rooms/{code}/matches/{match}/tongits/discard", tongits::discard);
         route.post("/rooms/{code}/matches/{match}/wordy/submission", wordy::submit);
         route.post("/rooms/{code}/matches/{match}/wordy/ready", wordy::ready);
         route.post("/rooms/{code}/matches/{match}/wordy/sync", wordy::sync);

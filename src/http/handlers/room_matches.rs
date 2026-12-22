@@ -8,6 +8,7 @@ use serde_json::json;
 use crate::events::MatchUpdated;
 use crate::games::cards::{DeckShuffler, standard_deck};
 use crate::games::pusoy_dos::{PusoyDosRules, deal_game};
+use crate::games::tongits::{SeatSnapshot as TongitsSeatSnapshot, deal_tongits, select_tongits_players};
 use crate::games::wordy::RackGenerator;
 use crate::http::handlers::{rooms, wordy};
 use crate::models::{
@@ -53,10 +54,63 @@ pub async fn store(
     let room_code = room.code.clone();
     let game = room.selected_game;
     let pusoy_rules = PusoyDosRules::from(&room.settings.pusoy_dos);
+    let tongits_jackpot_mode = room.settings.tongits.jackpot_mode;
     let wordy_settings = room.settings.wordy.clone();
-    let seated_player_ids: Vec<u64> = memberships.iter().take(max_players).map(|m| m.player_id).collect();
 
-    let mut prepared_deck = if game == GameKind::PusoyDos {
+    let (ordered_memberships, tongits_dealer_idx) = if game == GameKind::Tongits {
+        let member_ids: Vec<u64> = memberships.iter().map(|m| m.player_id).collect();
+        let last_tongits = GameMatch::query()
+            .filter(GameMatch::room_id.eq(room_id) & GameMatch::game.eq(GameKind::Tongits))
+            .order_by(GameMatch::id.desc())
+            .first()
+            .await?;
+        let last_seated_ids = match last_tongits.as_ref() {
+            Some(m) => Some(
+                m.seats_in_order()
+                    .await?
+                    .into_iter()
+                    .map(|s| s.player_id)
+                    .collect::<Vec<_>>(),
+            ),
+            None => None,
+        };
+        let last_winner_id = GameMatch::query()
+            .filter(
+                GameMatch::room_id.eq(room_id)
+                    & GameMatch::game.eq(GameKind::Tongits)
+                    & GameMatch::status.eq(MatchStatus::Completed),
+            )
+            .order_by(GameMatch::id.desc())
+            .first()
+            .await?
+            .and_then(|m| m.winner_player_id);
+
+        let (selected_ids, dealer_idx) =
+            select_tongits_players(&member_ids, last_seated_ids.as_deref(), last_winner_id, max_players);
+
+        let mut reordered = Vec::with_capacity(memberships.len());
+        for pid in &selected_ids {
+            if let Some(m) = memberships.iter().find(|m| m.player_id == *pid) {
+                reordered.push(m.clone());
+            }
+        }
+        for m in memberships {
+            if !selected_ids.contains(&m.player_id) {
+                reordered.push(m);
+            }
+        }
+        (reordered, dealer_idx)
+    } else {
+        (memberships, 0)
+    };
+
+    let seated_player_ids: Vec<u64> = ordered_memberships
+        .iter()
+        .take(max_players)
+        .map(|m| m.player_id)
+        .collect();
+
+    let mut prepared_deck = if matches!(game, GameKind::PusoyDos | GameKind::Tongits) {
         let mut deck = standard_deck();
         shuffler.shuffle(&mut deck);
         Some(deck)
@@ -97,7 +151,8 @@ pub async fn store(
         .await?;
 
         let mut seat_ids = Vec::new();
-        for (idx, mut membership) in memberships.into_iter().enumerate() {
+        let mut tongits_seats = Vec::new();
+        for (idx, mut membership) in ordered_memberships.into_iter().enumerate() {
             if idx < max_players {
                 if membership.role != RoomMembershipRole::Seated {
                     update!(membership {
@@ -115,6 +170,11 @@ pub async fn store(
                 })
                 .await?;
                 seat_ids.push(seat.id);
+                tongits_seats.push(TongitsSeatSnapshot {
+                    id: seat.id,
+                    player_id: seat.player_id,
+                    status: seat.status,
+                });
             } else if membership.role != RoomMembershipRole::Spectator {
                 update!(membership {
                     role: RoomMembershipRole::Spectator
@@ -124,15 +184,32 @@ pub async fn store(
         }
 
         if let Some(deck) = prepared_deck.take() {
-            let dealt = deal_game(&seat_ids, deck, &pusoy_rules)
-                .map_err(|err| laravel::Error::msg(format!("Failed to deal Pusoy Dos: {err}")))?;
-            let state_json = serde_json::to_value(&dealt)
-                .map_err(|err| laravel::Error::msg(format!("Failed to serialize Pusoy Dos state: {err}")))?;
-            update!(game_match {
-                state: state_json,
-                current_seat_id: dealt.public.current_seat_id,
-            })
-            .await?;
+            if game == GameKind::PusoyDos {
+                let dealt = deal_game(&seat_ids, deck, &pusoy_rules)
+                    .map_err(|err| laravel::Error::msg(format!("Failed to deal Pusoy Dos: {err}")))?;
+                let state_json = serde_json::to_value(&dealt)
+                    .map_err(|err| laravel::Error::msg(format!("Failed to serialize Pusoy Dos state: {err}")))?;
+                update!(game_match {
+                    state: state_json,
+                    current_seat_id: dealt.public.current_seat_id,
+                })
+                .await?;
+            } else {
+                let dealer_seat_id = tongits_seats
+                    .get(tongits_dealer_idx)
+                    .or_else(|| tongits_seats.first())
+                    .map(|s| s.id)
+                    .ok_or_else(|| laravel::Error::msg("Cannot launch Tongits without seated players."))?;
+                let dealt = deal_tongits(&tongits_seats, dealer_seat_id, deck, tongits_jackpot_mode)
+                    .map_err(|err| laravel::Error::msg(format!("Failed to deal Tongits: {err}")))?;
+                let state_json = serde_json::to_value(&dealt)
+                    .map_err(|err| laravel::Error::msg(format!("Failed to serialize Tongits state: {err}")))?;
+                update!(game_match {
+                    state: state_json,
+                    current_seat_id: dealt.public.current_seat_id,
+                })
+                .await?;
+            }
         } else if let Some(&seat_id) = seat_ids.first() {
             update!(game_match {
                 current_seat_id: Some(seat_id)
