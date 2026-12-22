@@ -8,7 +8,8 @@ use serde_json::json;
 use crate::events::MatchUpdated;
 use crate::games::cards::{DeckShuffler, standard_deck};
 use crate::games::pusoy_dos::{PusoyDosRules, deal_game};
-use crate::http::handlers::rooms;
+use crate::games::wordy::RackGenerator;
+use crate::http::handlers::{rooms, wordy};
 use crate::models::{
     GameKind, GameMatch, MatchStatus, Player, Room, RoomMembership, RoomMembershipRole, RoomPolicy, Seat, SeatStatus,
 };
@@ -17,6 +18,7 @@ pub async fn store(
     Params(raw_code): Params<String>,
     player: Authenticated<Player>,
     shuffler: Inject<dyn DeckShuffler>,
+    rack_generator: Inject<dyn RackGenerator>,
 ) -> laravel::Result<Redirect> {
     let Some(room) = Room::find_open_by_code(&raw_code).await? else {
         laravel::abort!(404, "Room not found or closed.");
@@ -51,6 +53,8 @@ pub async fn store(
     let room_code = room.code.clone();
     let game = room.selected_game;
     let pusoy_rules = PusoyDosRules::from(&room.settings.pusoy_dos);
+    let wordy_settings = room.settings.wordy.clone();
+    let seated_player_ids: Vec<u64> = memberships.iter().take(max_players).map(|m| m.player_id).collect();
 
     let mut prepared_deck = if game == GameKind::PusoyDos {
         let mut deck = standard_deck();
@@ -62,14 +66,23 @@ pub async fn store(
 
     db::transaction(async |_| {
         let now = laravel::now().timestamp();
-        let initial_state = json!({
-            "public": {
-                "phase": "ready",
-                "game": game,
-                "events": [],
-            },
-            "private": {},
-        });
+        let initial_state = if game == GameKind::Wordy {
+            wordy::initial_match_state(
+                &seated_player_ids,
+                wordy_settings,
+                now.as_millisecond(),
+                &*rack_generator,
+            )?
+        } else {
+            json!({
+                "public": {
+                    "phase": "ready",
+                    "game": game,
+                    "events": [],
+                },
+                "private": {},
+            })
+        };
 
         let mut game_match = create!(GameMatch {
             room_id,

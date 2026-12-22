@@ -26,17 +26,21 @@
     import { Input } from '@/components/ui/input';
     import { Label } from '@/components/ui/label';
     import { Separator } from '@/components/ui/separator';
+    import WordyBoard from '@/components/games/WordyBoard.svelte';
     import AppLayout from '@/layouts/AppLayout.svelte';
     import type { PlayingCardData } from '@/components/cards';
     import type {
         AuthProps,
         CompletedPusoyDosView,
+        CompletedWordyMatchView,
         GameKind,
         PusoyDosPublicState,
         RoomMembershipRole,
         RoomMessageSummary,
         RoomSettings,
         RoomView,
+        WordyMySubmission,
+        WordyPublicState,
     } from '@/types';
 
     interface PresenceMember {
@@ -56,6 +60,9 @@
         pusoyDosState?: PusoyDosPublicState | null;
         myPusoyDosHand?: PlayingCardData[] | null;
         lastCompletedPusoyDos?: CompletedPusoyDosView | null;
+        wordyState?: WordyPublicState | null;
+        myWordySubmission?: WordyMySubmission | null;
+        completedWordyMatch?: CompletedWordyMatchView | null;
     }
 
     let {
@@ -69,7 +76,13 @@
         pusoyDosState = null,
         myPusoyDosHand = null,
         lastCompletedPusoyDos = null,
+        wordyState = null,
+        myWordySubmission = null,
+        completedWordyMatch = null,
     }: Props = $props();
+
+    let dismissedCompletedMatchId = $state<number | null>(null);
+    const authPlayer = $derived((page.props.auth as AuthProps | undefined)?.player ?? null);
 
     let copied = $state<'code' | 'url' | null>(null);
     let onlineIds = $state<number[]>([]);
@@ -146,6 +159,9 @@
                     'pusoyDosState',
                     'myPusoyDosHand',
                     'lastCompletedPusoyDos',
+                    'wordyState',
+                    'myWordySubmission',
+                    'completedWordyMatch',
                 ],
             });
         };
@@ -165,6 +181,7 @@
             })
             .listen('RoomUpdated', reloadRoom)
             .listen('MatchUpdated', reloadRoom)
+            .listen('WordyUpdated', reloadRoom)
             .listen(
                 'RoomMessageSent',
                 (event: { code?: string; message?: RoomMessageSummary }) => {
@@ -363,6 +380,17 @@
                                     {myRole}
                                     {onlineIds}
                                 />
+                            {:else if activeMatch.game === 'wordy' && wordyState}
+                                <WordyBoard
+                                    roomCode={room.code}
+                                    matchId={activeMatch.id}
+                                    state={wordyState}
+                                    seats={activeMatch.seats}
+                                    myPlayerId={authPlayer?.id ?? null}
+                                    {mySeatId}
+                                    mySubmission={myWordySubmission}
+                                    isSpectator={myRole === 'spectator'}
+                                />
                             {:else}
                                 <div class="bg-felt/10 border-felt/20 rounded-xl border border-dashed p-5 text-center">
                                     <p class="text-sm font-medium">
@@ -479,6 +507,19 @@
                         </Card>
                     {/if}
 
+                    {#if completedWordyMatch && dismissedCompletedMatchId !== completedWordyMatch.id}
+                        <WordyBoard
+                            roomCode={room.code}
+                            matchId={completedWordyMatch.id}
+                            state={completedWordyMatch.state}
+                            seats={completedWordyMatch.seats}
+                            myPlayerId={authPlayer?.id ?? null}
+                            mySeatId={null}
+                            mySubmission={null}
+                            isSpectator={myRole === 'spectator'}
+                            onBackToLobby={() => (dismissedCompletedMatchId = completedWordyMatch.id)}
+                        />
+                    {/if}
                     <Card>
                         <CardHeader>
                             <div class="flex items-center justify-between gap-2">

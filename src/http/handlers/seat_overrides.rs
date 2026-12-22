@@ -5,7 +5,8 @@ use laravel::prelude::*;
 
 use crate::events::MatchUpdated;
 use crate::games::pusoy_dos::{PusoyDosState, SeatSnapshot, apply_forfeit, apply_skip};
-use crate::http::handlers::{room_memberships, rooms};
+use crate::games::wordy::{RackGenerator, Wordlist};
+use crate::http::handlers::{room_memberships, rooms, wordy};
 use crate::models::{GameKind, GameMatch, MatchStatus, Player, Room, RoomPolicy, Seat, SeatStatus};
 
 pub async fn skip(
@@ -66,6 +67,8 @@ pub async fn skip(
 pub async fn forfeit(
     Params((raw_code, seat_id)): Params<(String, u64)>,
     player: Authenticated<Player>,
+    wordlist: Inject<dyn Wordlist>,
+    rack_generator: Inject<dyn RackGenerator>,
     request: Request,
 ) -> laravel::Result<Redirect> {
     let kick = request
@@ -159,6 +162,35 @@ pub async fn forfeit(
                 .dispatch()
                 .await?;
             }
+        } else if game_match.game == GameKind::Wordy {
+            wordy::handle_forfeit_in_tx(
+                &room_code,
+                &mut game_match,
+                target_player_id,
+                &*wordlist,
+                &*rack_generator,
+            )
+            .await?;
+            if was_current && game_match.status == MatchStatus::Active {
+                update!(game_match {
+                    current_seat_id: fallback_next_seat_id,
+                })
+                .await?;
+            }
+
+            MatchUpdated {
+                code: room_code,
+                match_id: game_match.id,
+                status: if game_match.status == MatchStatus::Completed {
+                    "completed"
+                } else {
+                    "active"
+                }
+                .into(),
+                reason: "seat_forfeited".into(),
+            }
+            .dispatch()
+            .await?;
         } else {
             if was_current {
                 update!(game_match {
@@ -176,7 +208,6 @@ pub async fn forfeit(
             .dispatch()
             .await?;
         }
-
         Ok::<_, laravel::Error>(())
     })
     .await?;

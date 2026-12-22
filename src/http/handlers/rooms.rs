@@ -8,6 +8,8 @@ use serde::Serialize;
 use crate::events::RoomUpdated;
 use crate::games::cards::Card;
 use crate::games::pusoy_dos::{PusoyDosPublicState, sort_hand};
+use crate::games::wordy::{RackGenerator, Wordlist, WordyMySubmission, WordyPublicState};
+use crate::http::handlers::wordy;
 use crate::models::{
     GameKind, GameMatch, MatchStatus, Player, PlayerSummary, RECENT_ROOM_MESSAGES_LIMIT, Room, RoomMembership,
     RoomMembershipRole, RoomMessage, RoomSettings, RoomStatus, Seat, SeatStatus,
@@ -171,6 +173,8 @@ pub async fn store(player: Authenticated<Player>) -> laravel::Result<Redirect> {
 pub async fn show(
     Params(raw_code): Params<String>,
     player: Authenticated<Player>,
+    wordlist: Inject<dyn Wordlist>,
+    rack_generator: Inject<dyn RackGenerator>,
     request: Request,
 ) -> laravel::Result<Page> {
     let code = Room::normalize_code(&raw_code);
@@ -183,9 +187,23 @@ pub async fn show(
         laravel::abort!(404, "Room not found or closed.");
     };
 
-    let (membership, active_match) = ensure_membership(&room, player.id).await?;
+    let (membership, maybe_active_match) = ensure_membership(&room, player.id).await?;
+    let active_match =
+        wordy::advance_if_due_for_room_view(&room, maybe_active_match, &*wordlist, &*rack_generator).await?;
     let members = load_members(&room).await?;
     let messages = RoomMessage::recent_for_room(room.id, RECENT_ROOM_MESSAGES_LIMIT).await?;
+    let (wordy_state, my_wordy_submission): (Option<WordyPublicState>, Option<WordyMySubmission>) =
+        match active_match.as_ref() {
+            Some(m) if m.game == GameKind::Wordy => {
+                // Only parse structured Wordy state when it conforms; defensive for generic placeholder states.
+                match wordy::extract_projections(m, player.id) {
+                    Ok((pub_state, mine)) => (Some(pub_state), mine),
+                    Err(_) => (None, None),
+                }
+            }
+            _ => (None, None),
+        };
+
     let (pusoy_dos_state, my_pusoy_dos_hand, active_match_view) = match active_match {
         Some(game_match) => {
             let view = build_active_match_view(&game_match).await?;
@@ -214,6 +232,12 @@ pub async fn show(
 
     let last_completed_pusoy_dos = if active_match_view.is_none() {
         load_last_completed_pusoy_dos(&room).await?
+    } else {
+        None
+    };
+
+    let completed_wordy_match = if active_match_view.is_none() {
+        load_latest_completed_wordy_match(&room).await?
     } else {
         None
     };
@@ -255,8 +279,19 @@ pub async fn show(
             pusoyDosState => pusoy_dos_state,
             myPusoyDosHand => my_pusoy_dos_hand,
             lastCompletedPusoyDos => last_completed_pusoy_dos,
+            wordyState => wordy_state,
+            myWordySubmission => my_wordy_submission,
+            completedWordyMatch => completed_wordy_match,
         },
     ))
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompletedWordyMatchView {
+    pub id: u64,
+    pub state: WordyPublicState,
+    pub seats: Vec<SeatView>,
 }
 
 async fn load_last_completed_pusoy_dos(room: &Room) -> laravel::Result<Option<CompletedPusoyDosView>> {
@@ -303,6 +338,44 @@ async fn load_last_completed_pusoy_dos(room: &Room) -> laravel::Result<Option<Co
         winner_player_id: latest.winner_player_id,
         standings,
         ended_at: latest.ended_at.map(|t| t.to_string()),
+    }))
+}
+
+async fn load_latest_completed_wordy_match(room: &Room) -> laravel::Result<Option<CompletedWordyMatchView>> {
+    let Some(latest) = GameMatch::query()
+        .filter(GameMatch::room_id.eq(room.id) & GameMatch::status.eq(MatchStatus::Completed))
+        .order_by(GameMatch::id.desc())
+        .first()
+        .await?
+    else {
+        return Ok(None);
+    };
+    if latest.game != GameKind::Wordy {
+        return Ok(None);
+    }
+    let Ok(state) = wordy::parse_state(&latest) else {
+        return Ok(None);
+    };
+    let seats = latest
+        .seats_in_order()
+        .await?
+        .into_iter()
+        .map(|s: Seat| SeatView {
+            id: s.id,
+            player_id: s.player_id,
+            username: s.player.username.clone(),
+            seat_order: s.seat_order,
+            status: s.status,
+            placement: s.placement,
+            outcome: s.outcome,
+            is_current_turn: false,
+        })
+        .collect();
+
+    Ok(Some(CompletedWordyMatchView {
+        id: latest.id,
+        state: state.public,
+        seats,
     }))
 }
 

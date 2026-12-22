@@ -3,6 +3,7 @@ mod player;
 mod pusoy_dos_hand;
 mod room;
 mod room_message;
+mod wordy_submission;
 
 pub use game_match::{GameMatch, MatchStatus, Seat, SeatStatus};
 pub use player::{Player, PlayerFactory, PlayerSummary};
@@ -12,3 +13,4 @@ pub use room::{
     RoomStatus, TongitsSettings, WordySettings,
 };
 pub use room_message::{MAX_ROOM_MESSAGE_LEN, RECENT_ROOM_MESSAGES_LIMIT, RoomMessage, RoomMessageSummary};
+pub use wordy_submission::WordySubmission;

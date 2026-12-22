@@ -29,3 +29,13 @@ pub struct RoomMessageSent {
     pub code: String,
     pub message: RoomMessageSummary,
 }
+
+#[derive(Event)]
+#[event(broadcast(presence = "rooms.{code}", immediately))]
+pub struct WordyUpdated {
+    pub code: String,
+    pub match_id: u64,
+    pub phase: String,
+    pub round_number: u32,
+    pub reason: String,
+}
