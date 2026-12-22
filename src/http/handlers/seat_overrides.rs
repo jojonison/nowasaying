@@ -9,7 +9,7 @@ use crate::games::tongits::{
     TongitsPhase, TongitsState, apply_forfeit as apply_tongits_forfeit, apply_skip as apply_tongits_skip,
 };
 use crate::games::wordy::{RackGenerator, Wordlist};
-use crate::http::handlers::{room_memberships, rooms, wordy};
+use crate::http::handlers::{room_memberships, rooms, tongits, wordy};
 use crate::models::{GameKind, GameMatch, MatchStatus, Player, Room, RoomPolicy, Seat, SeatStatus};
 
 pub async fn skip(
@@ -51,11 +51,43 @@ pub async fn skip(
             let next_seat_id = next_state.public.current_seat_id;
             let state_json = serde_json::to_value(&next_state)
                 .map_err(|err| laravel::Error::msg(format!("Failed to serialize Tongits state: {err}")))?;
-            update!(game_match {
-                state: state_json,
-                current_seat_id: next_seat_id,
-            })
-            .await?;
+
+            if matches!(
+                next_state.public.phase,
+                TongitsPhase::HandOver | TongitsPhase::Completed
+            ) {
+                tongits::persist_hand_records(game_match.id, &next_state).await?;
+            }
+
+            if next_state.public.phase == TongitsPhase::Completed {
+                let now = laravel::now().timestamp();
+                for entry in &next_state.public.standings {
+                    let mut s = Seat::find_or_fail(entry.seat_id).await?;
+                    update!(s {
+                        placement: Some(entry.placement),
+                        outcome: Some(&entry.outcome),
+                    })
+                    .await?;
+                }
+                update!(game_match {
+                    status: MatchStatus::Completed,
+                    state: state_json,
+                    current_seat_id: None::<u64>,
+                    winner_player_id: next_state.public.winner_player_id,
+                    ended_at: Some(now),
+                })
+                .await?;
+                reason = "completed";
+            } else {
+                update!(game_match {
+                    state: state_json,
+                    current_seat_id: next_seat_id,
+                })
+                .await?;
+                if next_state.public.phase == TongitsPhase::HandOver {
+                    reason = "hand_over";
+                }
+            }
         } else if let Some(next_id) = next_active_seat_id(&seats, seat_idx) {
             update!(game_match {
                 current_seat_id: Some(next_id),
@@ -66,7 +98,7 @@ pub async fn skip(
         MatchUpdated {
             code: room_code,
             match_id: game_match.id,
-            status: "active".into(),
+            status: if reason == "completed" { "completed" } else { "active" }.into(),
             reason: reason.into(),
         }
         .dispatch()
@@ -213,6 +245,13 @@ pub async fn forfeit(
             let state_json = serde_json::to_value(&next_state)
                 .map_err(|err| laravel::Error::msg(format!("Failed to serialize Tongits state: {err}")))?;
 
+            if matches!(
+                next_state.public.phase,
+                TongitsPhase::HandOver | TongitsPhase::Completed
+            ) {
+                tongits::persist_hand_records(game_match.id, &next_state).await?;
+            }
+
             if next_state.public.phase == TongitsPhase::Completed {
                 let now = laravel::now().timestamp();
                 for entry in &next_state.public.standings {
@@ -251,7 +290,12 @@ pub async fn forfeit(
                     code: room_code,
                     match_id: game_match.id,
                     status: "active".into(),
-                    reason: "seat_forfeited".into(),
+                    reason: if next_state.public.phase == TongitsPhase::HandOver {
+                        "hand_over"
+                    } else {
+                        "seat_forfeited"
+                    }
+                    .into(),
                 }
                 .dispatch()
                 .await?;

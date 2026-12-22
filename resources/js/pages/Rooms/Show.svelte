@@ -17,7 +17,7 @@
         UserMinus,
         Users,
     } from '@lucide/svelte';
-    import { formatCard } from '@/components/cards';
+    import { formatCard, cardKey, PlayingCard } from '@/components/cards';
     import PusoyDosBoard from '@/components/games/PusoyDosBoard.svelte';
     import TongitsBoard from '@/components/games/TongitsBoard.svelte';
     import RoomChat from '@/components/room/RoomChat.svelte';
@@ -400,6 +400,7 @@
                                     myHand={myTongitsHand}
                                     {mySeatId}
                                     {myRole}
+                                    {isHost}
                                     {onlineIds}
                                 />
                             {:else if activeMatch.game === 'wordy' && wordyState}
@@ -495,40 +496,94 @@
                             <CardHeader class="gap-1">
                                 <CardTitle class="flex items-center gap-2 font-serif text-xl">
                                     <Crown class="size-5 text-amber-500" aria-hidden="true" />
-                                    {lastCompletedTongits.winMethod === 'tongits'
-                                        ? `Tongits! ${lastCompletedTongits.winnerUsername ?? 'Winner'} won`
-                                        : `Tongits Match #${lastCompletedTongits.matchId} completed`}
+                                    {#if lastCompletedTongits.winReason === 'tongits'}
+                                        Tongits! {lastCompletedTongits.winnerUsername ?? 'Winner'} won
+                                    {:else if lastCompletedTongits.winReason === 'fight_fold'}
+                                        Fight (All Folded) — {lastCompletedTongits.winnerUsername ?? 'Winner'} won
+                                    {:else if lastCompletedTongits.winReason === 'fight_showdown'}
+                                        Fight Showdown — {lastCompletedTongits.winnerUsername ?? 'Winner'} won
+                                    {:else if lastCompletedTongits.winReason === 'stock_out'}
+                                        Stock-out Showdown — {lastCompletedTongits.winnerUsername ?? 'Winner'} won
+                                    {:else}
+                                        Tongits Match #{lastCompletedTongits.matchId} completed
+                                    {/if}
                                 </CardTitle>
                                 <CardDescription>
                                     {lastCompletedTongits.turnCount} turn{lastCompletedTongits.turnCount === 1 ? '' : 's'}
+                                    {#if lastCompletedTongits.jackpotMode}
+                                        · Hit/Jackpot ({lastCompletedTongits.handNumber} hand{lastCompletedTongits.handNumber === 1 ? '' : 's'}, 2-win streak)
+                                    {/if}
                                     · {lastCompletedTongits.winnerUsername ?? 'Winner'} deals next Match
                                 </CardDescription>
                             </CardHeader>
                             <CardContent>
-                                <ol class="flex flex-col gap-1.5 text-sm">
+                                <ol class="flex flex-col gap-2 text-sm">
                                     {#each lastCompletedTongits.standings as entry (entry.seatId)}
-                                        <li class="flex items-center justify-between gap-2 rounded-lg border bg-background/80 px-3 py-2">
-                                            <div class="flex items-center gap-2">
-                                                <span class="font-mono text-xs font-semibold">#{entry.placement}</span>
-                                                <span class="font-medium">{entry.username}</span>
-                                                {#if entry.playerId === lastCompletedTongits.winnerPlayerId}
-                                                    <Badge class="h-5 bg-amber-500 px-1.5 text-[10px] text-zinc-950 hover:bg-amber-500">
-                                                        Next Dealer
-                                                    </Badge>
-                                                {/if}
-                                                {#if entry.outcome === 'tongits_win'}
-                                                    <Badge variant="default" class="h-5 px-1.5 text-[10px]">
-                                                        Tongits
-                                                    </Badge>
-                                                {:else if entry.outcome === 'forfeited'}
-                                                    <Badge variant="destructive" class="h-5 px-1.5 text-[10px]">
-                                                        Forfeited
-                                                    </Badge>
-                                                {/if}
+                                        <li class="flex flex-col gap-2 rounded-lg border bg-background/80 px-3 py-2.5">
+                                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                                <div class="flex flex-wrap items-center gap-2">
+                                                    <span class="font-mono text-xs font-semibold">#{entry.placement}</span>
+                                                    <span class="font-medium">{entry.username}</span>
+                                                    {#if entry.playerId === lastCompletedTongits.winnerPlayerId}
+                                                        <Badge class="h-5 bg-amber-500 px-1.5 text-[10px] text-zinc-950 hover:bg-amber-500">
+                                                            Next Dealer
+                                                        </Badge>
+                                                    {/if}
+                                                    {#if entry.outcome === 'tongits_win'}
+                                                        <Badge variant="default" class="h-5 px-1.5 text-[10px]">
+                                                            Tongits
+                                                        </Badge>
+                                                    {:else if entry.isBurned}
+                                                        <Badge variant="destructive" class="h-5 px-1.5 text-[10px]">
+                                                            Burned
+                                                        </Badge>
+                                                    {:else if entry.outcome === 'fold'}
+                                                        <Badge variant="secondary" class="h-5 px-1.5 text-[10px]">
+                                                            Folded
+                                                        </Badge>
+                                                    {:else if entry.outcome === 'forfeited'}
+                                                        <Badge variant="destructive" class="h-5 px-1.5 text-[10px]">
+                                                            Forfeited
+                                                        </Badge>
+                                                    {/if}
+                                                </div>
+                                                <span class="text-muted-foreground text-xs">
+                                                    {#if entry.revealed || lastCompletedTongits.winReason === 'tongits'}
+                                                        {entry.handCount} card{entry.handCount === 1 ? '' : 's'} · {entry.deadwood} deadwood
+                                                    {:else}
+                                                        {entry.handCount} card{entry.handCount === 1 ? '' : 's'} hidden
+                                                    {/if}
+                                                </span>
                                             </div>
-                                            <span class="text-muted-foreground text-xs">
-                                                {entry.handCount} card{entry.handCount === 1 ? '' : 's'} · {entry.deadwood} deadwood
-                                            </span>
+
+                                            {#if entry.revealed && (entry.secretMelds.length > 0 || entry.deadwoodCards.length > 0)}
+                                                <div class="flex flex-wrap items-start gap-2">
+                                                    {#each entry.secretMelds as meld, mIdx (mIdx)}
+                                                        <div class="bg-muted/40 flex flex-col gap-1 rounded-md border p-1.5">
+                                                            <span class="text-muted-foreground text-[10px] font-semibold uppercase">
+                                                                Secret {meld.kind} (0)
+                                                            </span>
+                                                            <div class="flex flex-wrap gap-1">
+                                                                {#each meld.cards as card (cardKey(card))}
+                                                                    <PlayingCard {card} size="sm" />
+                                                                {/each}
+                                                            </div>
+                                                        </div>
+                                                    {/each}
+                                                    {#if entry.deadwoodCards.length > 0}
+                                                        <div class="flex flex-col gap-1 rounded-md border border-dashed p-1.5">
+                                                            <span class="text-muted-foreground text-[10px] font-semibold uppercase">
+                                                                Deadwood ({entry.deadwood})
+                                                            </span>
+                                                            <div class="flex flex-wrap gap-1">
+                                                                {#each entry.deadwoodCards as card (cardKey(card))}
+                                                                    <PlayingCard {card} size="sm" />
+                                                                {/each}
+                                                            </div>
+                                                        </div>
+                                                    {/if}
+                                                </div>
+                                            {/if}
                                         </li>
                                     {/each}
                                 </ol>
@@ -706,7 +761,7 @@
                                             bind:checked={settingsDraft.tongits.jackpot_mode}
                                             class="accent-primary size-4"
                                         />
-                                        <span>Enable Hit / Jackpot mode</span>
+                                        <span>Hit / Jackpot mode (2 consecutive hand wins completes the Match)</span>
                                     </label>
                                 {/if}
 
@@ -756,7 +811,9 @@
                                         </p>
                                     {:else}
                                         <p class="text-muted-foreground mt-1 text-xs">
-                                            Jackpot mode: {room.settings.tongits.jackpot_mode ? 'On' : 'Off'}
+                                            Mode: {room.settings.tongits.jackpot_mode
+                                                ? 'Hit / Jackpot (2 consecutive hand wins)'
+                                                : 'Single-Hand'}
                                         </p>
                                     {/if}
                                 </div>
