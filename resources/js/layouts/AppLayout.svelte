@@ -1,10 +1,11 @@
 <script lang="ts">
     import { Link, page } from '@inertiajs/svelte';
-    import { Spade, Volume2, VolumeX, Wifi } from '@lucide/svelte';
+    import { LogOut, Spade, User, Volume2, VolumeX, Wifi } from '@lucide/svelte';
     import type { Snippet } from 'svelte';
-    import { Button } from '@/components/ui/button';
+    import { Button, buttonVariants } from '@/components/ui/button';
     import { Separator } from '@/components/ui/separator';
     import { isMuted, playTurnChime, toggleMuted } from '@/lib/audio';
+    import type { AuthProps } from '@/types';
 
     interface Props {
         title?: string;
@@ -21,6 +22,8 @@
     });
 
     const appName = $derived(typeof page.props.name === 'string' ? page.props.name : 'Nowasaying');
+    const auth = $derived((page.props.auth as AuthProps | undefined) ?? { player: null });
+    const player = $derived(auth.player);
     const toast = $derived(typeof page.flash?.toast === 'string' ? page.flash.toast : null);
     const statusMessage = $derived(typeof page.props.status === 'string' ? page.props.status : null);
 
@@ -66,6 +69,37 @@
                     {@render headerActions()}
                     <Separator orientation="vertical" class="h-5" />
                 {/if}
+
+                {#if player}
+                    <div class="flex items-center gap-2">
+                        <span
+                            class="bg-secondary text-secondary-foreground inline-flex max-w-36 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium sm:max-w-48 sm:text-sm"
+                        >
+                            <User class="size-3.5 shrink-0" aria-hidden="true" />
+                            <span class="truncate">{player.username}</span>
+                        </span>
+                        <Link
+                            href="/logout"
+                            method="post"
+                            as="button"
+                            class={buttonVariants({ variant: 'ghost', size: 'sm' })}
+                        >
+                            <LogOut class="size-4" aria-hidden="true" />
+                            <span class="hidden sm:inline">Log out</span>
+                        </Link>
+                    </div>
+                {:else}
+                    <div class="flex items-center gap-1.5 sm:gap-2">
+                        <Link href="/login" class={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+                            Log in
+                        </Link>
+                        <Link href="/register" class={buttonVariants({ variant: 'default', size: 'sm' })}>
+                            Register
+                        </Link>
+                    </div>
+                {/if}
+
+                <Separator orientation="vertical" class="h-5" />
 
                 <Button
                     variant="ghost"
