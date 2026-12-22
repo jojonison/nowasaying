@@ -3,7 +3,7 @@ use app::games::pusoy_dos::{
     EndMode, FiveCardCategory, FlushTiebreak, PlayError, PusoyDosRules, SeatSnapshot, StraightOrder, apply_forfeit,
     apply_pass, apply_play, apply_skip, can_beat, classify_combo, deal_game, pusoy_rank_cmp,
 };
-use app::models::SeatStatus;
+use app::models::{SeatOutcome, SeatStatus};
 
 fn cards(codes: &[&str]) -> Vec<Card> {
     codes
@@ -468,7 +468,7 @@ fn play_to_last_locks_placements_and_transfers_control_clockwise_on_exit_play() 
     assert_eq!(out1.state.public.standings.len(), 1);
     assert_eq!(out1.state.public.standings[0].seat_id, 1);
     assert_eq!(out1.state.public.standings[0].placement, 1);
-    assert_eq!(out1.state.public.standings[0].outcome, "win");
+    assert_eq!(out1.state.public.standings[0].outcome, SeatOutcome::Win);
     assert_eq!(out1.state.public.current_seat_id, Some(2));
 
     // Seat 2 passes, Seat 3 passes -> all remaining active players passed on Seat 1's exit play.
@@ -499,14 +499,14 @@ fn play_to_last_locks_placements_and_transfers_control_clockwise_on_exit_play() 
     assert_eq!(final_out.standings.len(), 3);
     assert_eq!(final_out.standings[0].seat_id, 1);
     assert_eq!(final_out.standings[0].placement, 1);
-    assert_eq!(final_out.standings[0].outcome, "win");
+    assert_eq!(final_out.standings[0].outcome, SeatOutcome::Win);
     assert_eq!(final_out.standings[1].seat_id, 2);
     assert_eq!(final_out.standings[1].placement, 2);
-    assert_eq!(final_out.standings[1].outcome, "loss");
+    assert_eq!(final_out.standings[1].outcome, SeatOutcome::Loss);
     assert_eq!(final_out.standings[1].cards_remaining, 0);
     assert_eq!(final_out.standings[2].seat_id, 3);
     assert_eq!(final_out.standings[2].placement, 3);
-    assert_eq!(final_out.standings[2].outcome, "loss");
+    assert_eq!(final_out.standings[2].outcome, SeatOutcome::Loss);
     assert_eq!(final_out.standings[2].cards_remaining, 2);
 }
 
@@ -574,16 +574,16 @@ fn play_to_last_skips_exited_seat_when_beaten_and_handles_skip_and_forfeit() {
     assert_eq!(forfeit_out.winner_player_id, Some(10));
     assert_eq!(forfeit_out.standings[0].seat_id, 1);
     assert_eq!(forfeit_out.standings[0].placement, 1);
-    assert_eq!(forfeit_out.standings[0].outcome, "win");
+    assert_eq!(forfeit_out.standings[0].outcome, SeatOutcome::Win);
     assert_eq!(forfeit_out.standings[1].seat_id, 2);
     assert_eq!(forfeit_out.standings[1].placement, 2);
-    assert_eq!(forfeit_out.standings[1].outcome, "loss");
+    assert_eq!(forfeit_out.standings[1].outcome, SeatOutcome::Loss);
     assert_eq!(forfeit_out.standings[2].seat_id, 3);
     assert_eq!(forfeit_out.standings[2].placement, 3);
-    assert_eq!(forfeit_out.standings[2].outcome, "loss");
+    assert_eq!(forfeit_out.standings[2].outcome, SeatOutcome::Loss);
     assert_eq!(forfeit_out.standings[3].seat_id, 4);
     assert_eq!(forfeit_out.standings[3].placement, 4);
-    assert_eq!(forfeit_out.standings[3].outcome, "forfeited");
+    assert_eq!(forfeit_out.standings[3].outcome, SeatOutcome::Forfeited);
 }
 
 #[test]
@@ -676,5 +676,5 @@ fn forfeit_on_already_finished_seat_is_ignored_and_preserves_winner_outcome() {
     assert!(finish_out.completed);
     assert_eq!(finish_out.standings[0].seat_id, 1);
     assert_eq!(finish_out.standings[0].placement, 1);
-    assert_eq!(finish_out.standings[0].outcome, "win");
+    assert_eq!(finish_out.standings[0].outcome, SeatOutcome::Win);
 }

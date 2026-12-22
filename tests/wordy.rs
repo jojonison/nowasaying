@@ -2,9 +2,9 @@ use std::collections::VecDeque;
 use std::fs;
 use std::sync::{Arc, Mutex};
 
-use app::events::{MatchUpdated, WordyUpdated};
+use app::events::MatchUpdated;
 use app::games::wordy::{RackGenerator, Wordlist, WordlistService};
-use app::models::{GameMatch, MatchStatus, Player, Room, Seat, SeatStatus, WordySubmission};
+use app::models::{GameMatch, MatchStatus, Player, Room, Seat, SeatOutcome, SeatStatus, WordySubmission};
 use laravel::broadcast;
 use laravel::testing::prelude::*;
 
@@ -170,7 +170,7 @@ async fn submissions_stay_hidden_from_opponents_spectators_and_broadcasts_until_
     assert_eq!(submit_body["mySubmission"]["locked"], false);
 
     // Broadcast payload must NEVER contain the unrevealed word.
-    broadcasts.assert_broadcasted_where::<WordyUpdated>(|event| {
+    broadcasts.assert_broadcasted_where::<MatchUpdated>(|event| {
         let dumped = event.payload.to_string().to_lowercase();
         event.channels == [format!("presence-rooms.{code}")]
             && event.payload["reason"] == "submission_saved"
@@ -183,9 +183,10 @@ async fn submissions_stay_hidden_from_opponents_spectators_and_broadcasts_until_
         .await
         .assert_ok()
         .assert_inertia()
-        .equals("wordyState.submittedCount", 1)
-        .equals("myWordySubmission.word", "secretword")
-        .equals("myWordySubmission.locked", false);
+        .equals("activeMatch.game", "wordy")
+        .equals("activeMatch.state.submittedCount", 1)
+        .equals("activeMatch.mySubmission.word", "secretword")
+        .equals("activeMatch.mySubmission.locked", false);
 
     // Opponent MUST NOT see Player 1's word anywhere in page props.
     let p2_res = app.get(format!("/rooms/{code}")).acting_as(&players[1]).await;
@@ -197,8 +198,8 @@ async fn submissions_stay_hidden_from_opponents_spectators_and_broadcasts_until_
     );
     p2_res
         .assert_inertia()
-        .equals("wordyState.submittedCount", 1)
-        .equals("myWordySubmission", serde_json::Value::Null);
+        .equals("activeMatch.state.submittedCount", 1)
+        .equals("activeMatch.mySubmission", serde_json::Value::Null);
 
     // Spectator joins mid-match and MUST NOT see unrevealed words, and gets 403 on submit/ready.
     let spec_res = app.get(format!("/rooms/{code}")).acting_as(&spectator).await;
@@ -210,7 +211,7 @@ async fn submissions_stay_hidden_from_opponents_spectators_and_broadcasts_until_
     spec_res
         .assert_inertia()
         .equals("myRole", "spectator")
-        .equals("myWordySubmission", serde_json::Value::Null);
+        .equals("activeMatch.mySubmission", serde_json::Value::Null);
 
     app.post(format!("/rooms/{code}/matches/{match_id}/wordy/submission"))
         .acting_as(&spectator)
@@ -283,10 +284,10 @@ async fn edit_lock_grace_window_and_late_submission_rejection(app: Application) 
         .await
         .assert_ok()
         .assert_inertia()
-        .equals("wordyState.phase", "between_rounds")
-        .equals("wordyState.lastRound.winnerPlayerId", players[0].id)
-        .equals("wordyState.lastRound.winningWord", "roast")
-        .equals("wordyState.lastRound.isTied", false);
+        .equals("activeMatch.state.phase", "between_rounds")
+        .equals("activeMatch.state.lastRound.winnerPlayerId", players[0].id)
+        .equals("activeMatch.state.lastRound.winningWord", "roast")
+        .equals("activeMatch.state.lastRound.isTied", false);
 
     let saved_words = app
         .scope(async || {
@@ -336,12 +337,12 @@ async fn reveals_validate_single_use_tiles_min_len_and_award_zero_on_tied_rounds
         .await
         .assert_ok()
         .assert_inertia()
-        .equals("wordyState.phase", "between_rounds")
-        .equals("wordyState.lastRound.isTied", true)
-        .equals("wordyState.lastRound.tieReason", "tied_longest")
-        .equals("wordyState.lastRound.winnerPlayerId", serde_json::Value::Null)
-        .equals(&format!("wordyState.scores.{}", players[0].id), 0)
-        .equals(&format!("wordyState.scores.{}", players[1].id), 0);
+        .equals("activeMatch.state.phase", "between_rounds")
+        .equals("activeMatch.state.lastRound.isTied", true)
+        .equals("activeMatch.state.lastRound.tieReason", "tied_longest")
+        .equals("activeMatch.state.lastRound.winnerPlayerId", serde_json::Value::Null)
+        .equals(&format!("activeMatch.state.scores.{}", players[0].id), 0)
+        .equals(&format!("activeMatch.state.scores.{}", players[1].id), 0);
 
     // Advance via 8s auto-start countdown!
     app.travel(8.seconds());
@@ -368,10 +369,10 @@ async fn reveals_validate_single_use_tiles_min_len_and_award_zero_on_tied_rounds
     let res = app.get(format!("/rooms/{code}")).acting_as(&players[0]).await;
     res.assert_ok()
         .assert_inertia()
-        .equals("wordyState.lastRound.isTied", true)
-        .equals("wordyState.lastRound.tieReason", "no_valid_words")
-        .equals(&format!("wordyState.scores.{}", players[0].id), 0)
-        .equals(&format!("wordyState.scores.{}", players[1].id), 0);
+        .equals("activeMatch.state.lastRound.isTied", true)
+        .equals("activeMatch.state.lastRound.tieReason", "no_valid_words")
+        .equals(&format!("activeMatch.state.scores.{}", players[0].id), 0)
+        .equals(&format!("activeMatch.state.scores.{}", players[1].id), 0);
 
     let r2_results = app
         .scope(async || {
@@ -457,25 +458,59 @@ async fn ready_advances_early_and_target_wins_completes_match_and_updates_seats(
     let p0_seat = seats.iter().find(|s| s.player_id == players[0].id).unwrap();
     let p1_seat = seats.iter().find(|s| s.player_id == players[1].id).unwrap();
     assert_eq!(p0_seat.placement, Some(1));
-    assert_eq!(p0_seat.outcome.as_deref(), Some("won"));
+    assert_eq!(p0_seat.outcome, Some(SeatOutcome::Win));
     assert_eq!(p1_seat.placement, Some(2));
-    assert_eq!(p1_seat.outcome.as_deref(), Some("lost"));
+    assert_eq!(p1_seat.outcome, Some(SeatOutcome::Loss));
 
-    broadcasts.assert_broadcasted_where::<MatchUpdated>(|event| {
-        event.channels == [format!("presence-rooms.{code}")]
-            && event.payload["status"] == "completed"
-            && event.payload["reason"] == "completed"
-    });
+    let completion_events = broadcasts
+        .broadcasted::<MatchUpdated>()
+        .into_iter()
+        .filter(|event| {
+            event.channels == [format!("presence-rooms.{code}")]
+                && event.payload["status"] == "completed"
+                && event.payload["reason"] == "completed"
+        })
+        .count();
+    assert_eq!(
+        completion_events, 1,
+        "expected exactly one MatchUpdated broadcast on Wordy completion"
+    );
 
-    // Room returns to idle (activeMatch null) with completedWordyMatch standings.
+    // Room returns to idle (activeMatch null) with lastCompletedMatch standings.
     app.get(format!("/rooms/{code}"))
         .acting_as(&players[0])
         .await
         .assert_ok()
         .assert_inertia()
-        .equals("room.activeMatch", serde_json::Value::Null)
-        .equals("completedWordyMatch.id", match_id)
-        .equals("completedWordyMatch.state.winnerPlayerId", players[0].id);
+        .equals("activeMatch", serde_json::Value::Null)
+        .equals("lastCompletedMatch.game", "wordy")
+        .equals("lastCompletedMatch.matchId", match_id)
+        .equals("lastCompletedMatch.state.winnerPlayerId", players[0].id);
+
+    // End-to-end Wordy Match -> Stats verification.
+    app.get("/stats?tab=wordy")
+        .acting_as(&players[0])
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Stats/Index")
+        .equals("wordy.summary.totalMatches", 1)
+        .equals("wordy.summary.totalSubmissions", 4)
+        .equals("wordy.summary.totalValidSubmissions", 4)
+        .first("wordy.topLongestWords", |row| {
+            row.equals("word", "crates").equals("playerId", players[0].id).etc()
+        });
+
+    app.get(format!("/players/{}", players[0].id))
+        .acting_as(&players[0])
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("wordyHighlights.matchesPlayed", 1)
+        .equals("wordyHighlights.matchWins", 1)
+        .equals("wordyHighlights.roundWins", 2)
+        .equals("wordyHighlights.longestValidWord", "crates")
+        .equals("wordyHighlights.validAccuracyPct", 100.0);
 
     Ok(())
 }
@@ -528,8 +563,8 @@ async fn forfeited_wordy_seat_cannot_submit_and_remaining_players_advance(app: A
         .await
         .assert_ok()
         .assert_inertia()
-        .equals("wordyState.phase", "between_rounds")
-        .equals("wordyState.lastRound.winnerPlayerId", players[0].id);
+        .equals("activeMatch.state.phase", "between_rounds")
+        .equals("activeMatch.state.lastRound.winnerPlayerId", players[0].id);
 
     Ok(())
 }
@@ -639,10 +674,11 @@ async fn forfeiting_down_to_one_player_in_round_one_completes_match_with_standin
         .await
         .assert_ok()
         .assert_inertia()
-        .equals("completedWordyMatch.state.phase", "completed")
-        .equals("completedWordyMatch.state.winnerPlayerId", players[0].id)
-        .equals("completedWordyMatch.state.lastRound", serde_json::Value::Null)
-        .has_count("completedWordyMatch.state.standings", 2);
+        .equals("lastCompletedMatch.game", "wordy")
+        .equals("lastCompletedMatch.state.phase", "completed")
+        .equals("lastCompletedMatch.state.winnerPlayerId", players[0].id)
+        .equals("lastCompletedMatch.state.lastRound", serde_json::Value::Null)
+        .has_count("lastCompletedMatch.state.standings", 2);
 
     Ok(())
 }

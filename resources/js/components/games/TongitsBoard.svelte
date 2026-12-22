@@ -22,11 +22,12 @@
         formatCard,
         type PlayingCardData,
     } from '@/components/cards';
+    import TongitsShowdown from '@/components/games/TongitsShowdown.svelte';
     import { Badge } from '@/components/ui/badge';
     import { Button } from '@/components/ui/button';
     import { playCardSnap, playTurnChime } from '@/lib/audio';
     import type {
-        ActiveMatchView,
+        ActiveMatchBase,
         RoomMembershipRole,
         TongitsFightResponse,
         TongitsPublicState,
@@ -35,7 +36,7 @@
 
     interface Props {
         roomCode: string;
-        activeMatch: ActiveMatchView;
+        activeMatch: ActiveMatchBase;
         gameState: TongitsPublicState;
         myHand: PlayingCardData[] | null;
         mySeatId: number | null;
@@ -65,40 +66,40 @@
     const isHandOver = $derived(gameState.phase === 'hand_over');
     const isMyTurn = $derived(
         mySeatId !== null &&
-            gameState.current_seat_id === mySeatId &&
+            gameState.currentSeatId === mySeatId &&
             gameState.phase === 'playing',
     );
-    const isDrawPhase = $derived(isMyTurn && gameState.turn_phase === 'draw');
-    const isPlayPhase = $derived(isMyTurn && gameState.turn_phase === 'play');
-    const canDrawStock = $derived(isDrawPhase && gameState.stock_count > 0 && !submitting);
+    const isDrawPhase = $derived(isMyTurn && gameState.turnPhase === 'draw');
+    const isPlayPhase = $derived(isMyTurn && gameState.turnPhase === 'play');
+    const canDrawStock = $derived(isDrawPhase && gameState.stockCount > 0 && !submitting);
     const canPickupDiscard = $derived(
-        isDrawPhase && gameState.discard_pile_top !== null && selectedKeys.length >= 2 && !submitting,
+        isDrawPhase && gameState.discardPileTop !== null && selectedKeys.length >= 2 && !submitting,
     );
     const canExposeMeld = $derived(isPlayPhase && selectedKeys.length >= 3 && !submitting);
     const canSapaw = $derived(isPlayPhase && selectedKeys.length >= 1 && !submitting);
     const canDiscard = $derived(isPlayPhase && selectedKeys.length === 1 && !submitting);
 
     const currentTurnSeat = $derived(
-        activeMatch.seats.find((s) => s.id === gameState.current_seat_id) ?? null,
+        activeMatch.seats.find((s) => s.id === gameState.currentSeatId) ?? null,
     );
     const myPublicSeat = $derived(
         mySeatId !== null
-            ? (gameState.seats.find((s) => s.seat_id === mySeatId) ?? null)
+            ? (gameState.seats.find((s) => s.seatId === mySeatId) ?? null)
             : null,
     );
     const canCallFight = $derived(
         isDrawPhase &&
             myPublicSeat !== null &&
-            myPublicSeat.exposed_meld_count >= 1 &&
-            !myPublicSeat.fight_blocked &&
+            myPublicSeat.exposedMeldCount >= 1 &&
+            !myPublicSeat.fightBlocked &&
             !submitting,
     );
     const fightDisabledReason = $derived(
         !isDrawPhase || myPublicSeat === null
             ? null
-            : myPublicSeat.fight_blocked
+            : myPublicSeat.fightBlocked
               ? 'Blocked by Sapaw'
-              : myPublicSeat.exposed_meld_count === 0
+              : myPublicSeat.exposedMeldCount === 0
                 ? 'Expose a Meld first'
                 : null,
     );
@@ -111,24 +112,24 @@
     const canAdvanceHand = $derived(isHandOver && (!isSpectator || isHost) && !submitting);
 
     const streakPlayerName = $derived(
-        gameState.streak_player_id !== null
-            ? (activeMatch.seats.find((s) => s.playerId === gameState.streak_player_id)?.username ??
+        gameState.streakPlayerId !== null
+            ? (activeMatch.seats.find((s) => s.playerId === gameState.streakPlayerId)?.username ??
                   'Player')
             : null,
     );
     const winnerName = $derived(
-        gameState.winner_seat_id !== null ? seatName(gameState.winner_seat_id) : 'Winner',
+        gameState.winnerSeatId !== null ? seatName(gameState.winnerSeatId) : 'Winner',
     );
     const winReasonLabel = $derived(
-        gameState.win_reason === 'tongits'
+        gameState.winReason === 'tongits'
             ? 'Tongits!'
-            : gameState.win_reason === 'fight_fold'
+            : gameState.winReason === 'fight_fold'
               ? 'Fight — Opponents Folded'
-              : gameState.win_reason === 'fight_showdown'
+              : gameState.winReason === 'fight_showdown'
                 ? 'Fight — Lowest Deadwood'
-                : gameState.win_reason === 'stock_out'
+                : gameState.winReason === 'stock_out'
                   ? 'Stock-out Showdown'
-                  : gameState.win_method === 'forfeit'
+                  : gameState.winMethod === 'forfeit'
                     ? 'Forfeit'
                     : 'Hand Complete',
     );
@@ -155,7 +156,7 @@
     });
 
     function publicSeat(seatId: number): TongitsSeatPublic | undefined {
-        return gameState.seats.find((s) => s.seat_id === seatId);
+        return gameState.seats.find((s) => s.seatId === seatId);
     }
 
     function seatName(seatId: number): string {
@@ -199,7 +200,7 @@
 
     function pickupDiscard() {
         if (!canPickupDiscard) return;
-        postAction('pickup-discard', { handCards: selectedCards() }, true);
+        postAction('pickup-discard', { hand_cards: selectedCards() }, true);
     }
 
     function exposeMeld() {
@@ -209,7 +210,7 @@
 
     function sapawMeld(meldId: string) {
         if (!canSapaw) return;
-        postAction('sapaw', { meldId, cards: selectedCards() }, true);
+        postAction('sapaw', { meld_id: meldId, cards: selectedCards() }, true);
     }
 
     function discardSelected() {
@@ -248,19 +249,19 @@
 
 <div class="flex flex-col gap-4">
     <!-- Hit / Jackpot Streak Banner -->
-    {#if gameState.jackpot_mode}
+    {#if gameState.jackpotMode}
         <div
             class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs sm:text-sm"
         >
             <div class="flex items-center gap-2 font-medium text-amber-800 dark:text-amber-300">
                 <Trophy class="size-4 shrink-0" aria-hidden="true" />
-                <span>Hit / Jackpot Mode · Hand #{gameState.hand_number}</span>
+                <span>Hit / Jackpot Mode · Hand #{gameState.handNumber}</span>
             </div>
-            {#if streakPlayerName && gameState.streak_count === 1}
+            {#if streakPlayerName && gameState.streakCount === 1}
                 <Badge class="bg-amber-500 text-zinc-950 hover:bg-amber-500">
                     {streakPlayerName} is on a 1-win Hit streak — 1 more wins the Match!
                 </Badge>
-            {:else if streakPlayerName && gameState.streak_count >= 2}
+            {:else if streakPlayerName && gameState.streakCount >= 2}
                 <Badge class="bg-emerald-600 text-white hover:bg-emerald-600">
                     {streakPlayerName} hit 2 in a row!
                 </Badge>
@@ -288,7 +289,7 @@
                         <span class="truncate text-sm font-semibold">{seat.username}</span>
                     </div>
                     <div class="mt-1 flex flex-wrap items-center gap-1">
-                        {#if publicSeat(seat.id)?.is_dealer}
+                        {#if publicSeat(seat.id)?.isDealer}
                             <Badge variant="secondary" class="h-5 gap-0.5 px-1.5 text-[10px]">
                                 <Crown class="size-2.5 text-amber-500" aria-hidden="true" />
                                 Dealer
@@ -296,10 +297,10 @@
                         {/if}
                         {#if seat.isCurrentTurn && gameState.phase === 'playing'}
                             <Badge variant="default" class="h-5 px-1.5 text-[10px]">
-                                {gameState.turn_phase === 'draw' ? 'Drawing' : 'Playing'}
+                                {gameState.turnPhase === 'draw' ? 'Drawing' : 'Playing'}
                             </Badge>
                         {/if}
-                        {#if publicSeat(seat.id)?.fight_blocked}
+                        {#if publicSeat(seat.id)?.fightBlocked}
                             <Badge
                                 variant="outline"
                                 class="h-5 gap-0.5 border-amber-500/60 px-1.5 text-[10px] text-amber-700 dark:text-amber-400"
@@ -308,7 +309,7 @@
                                 Fight Blocked
                             </Badge>
                         {/if}
-                        {#if publicSeat(seat.id)?.is_burned}
+                        {#if publicSeat(seat.id)?.isBurned}
                             <Badge variant="destructive" class="h-5 gap-0.5 px-1.5 text-[10px]">
                                 <Flame class="size-2.5" aria-hidden="true" />
                                 Burned
@@ -319,13 +320,13 @@
                         {/if}
                     </div>
                     <p class="text-muted-foreground mt-1 text-[11px]">
-                        {publicSeat(seat.id)?.exposed_meld_count ?? 0} exposed meld{(publicSeat(seat.id)
-                            ?.exposed_meld_count ?? 0) === 1
+                        {publicSeat(seat.id)?.exposedMeldCount ?? 0} exposed meld{(publicSeat(seat.id)
+                            ?.exposedMeldCount ?? 0) === 1
                             ? ''
                             : 's'}
                     </p>
                 </div>
-                <CardBack size="sm" count={publicSeat(seat.id)?.hand_count ?? 0} />
+                <CardBack size="sm" count={publicSeat(seat.id)?.handCount ?? 0} />
             </div>
         {/each}
     </div>
@@ -340,7 +341,7 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-2 font-serif text-lg font-semibold">
                     <Swords class="size-5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-                    <span>{seatName(gameState.fight.caller_seat_id)} called Fight!</span>
+                    <span>{seatName(gameState.fight.callerSeatId)} called Fight!</span>
                 </div>
                 <Badge variant="secondary">Hands stay hidden until all respond</Badge>
             </div>
@@ -375,7 +376,7 @@
                         Fold (Keep Hand Hidden)
                     </Button>
                 </div>
-            {:else if mySeatId === gameState.fight.caller_seat_id}
+            {:else if mySeatId === gameState.fight.callerSeatId}
                 <p class="text-muted-foreground text-center text-xs">
                     Waiting for opponents to Challenge or Fold.
                 </p>
@@ -398,10 +399,10 @@
                 <div>
                     <h3 class="flex items-center gap-2 font-serif text-xl font-semibold">
                         <Crown class="size-5 text-amber-500" aria-hidden="true" />
-                        Hand #{gameState.hand_number}: {winnerName} won ({winReasonLabel})
+                        Hand #{gameState.handNumber}: {winnerName} won ({winReasonLabel})
                     </h3>
                     <p class="text-muted-foreground mt-0.5 text-xs">
-                        {winnerName} deals Hand #{gameState.hand_number + 1} · {gameState.turn_count} turn{gameState.turn_count === 1
+                        {winnerName} deals Hand #{gameState.handNumber + 1} · {gameState.turnCount} turn{gameState.turnCount === 1
                             ? ''
                             : 's'}
                     </p>
@@ -414,68 +415,13 @@
                 {/if}
             </div>
 
-            <div class="flex flex-col gap-2.5">
-                {#each gameState.standings as entry (entry.seat_id)}
-                    <div class="flex flex-col gap-2 rounded-xl border bg-background/90 p-3 text-sm">
-                        <div class="flex flex-wrap items-center justify-between gap-2">
-                            <div class="flex flex-wrap items-center gap-2">
-                                <span class="font-mono text-xs font-semibold">#{entry.placement}</span>
-                                <span class="font-semibold">{seatName(entry.seat_id)}</span>
-                                {#if entry.seat_id === gameState.winner_seat_id}
-                                    <Badge class="bg-amber-500 text-zinc-950 hover:bg-amber-500">Winner</Badge>
-                                {/if}
-                                {#if entry.is_burned}
-                                    <Badge variant="destructive" class="gap-1">
-                                        <Flame class="size-3" aria-hidden="true" />
-                                        Burned
-                                    </Badge>
-                                {/if}
-                                {#if entry.outcome === 'fold'}
-                                    <Badge variant="secondary">Folded (Hidden)</Badge>
-                                {/if}
-                            </div>
-                            {#if entry.revealed}
-                                <span class="font-mono text-xs font-semibold">
-                                    {entry.deadwood} deadwood
-                                </span>
-                            {:else}
-                                <span class="text-muted-foreground text-xs">
-                                    {entry.hand_count} card{entry.hand_count === 1 ? '' : 's'} hidden
-                                </span>
-                            {/if}
-                        </div>
-
-                        {#if entry.revealed}
-                            <div class="flex flex-wrap items-start gap-3">
-                                {#each entry.secret_melds as meld, mIdx (mIdx)}
-                                    <div class="bg-muted/40 flex flex-col gap-1 rounded-lg border p-2">
-                                        <span class="text-muted-foreground text-[10px] font-semibold uppercase">
-                                            Secret {meld.kind} (0)
-                                        </span>
-                                        <div class="flex flex-wrap gap-1">
-                                            {#each meld.cards as card (cardKey(card))}
-                                                <PlayingCard {card} size="sm" />
-                                            {/each}
-                                        </div>
-                                    </div>
-                                {/each}
-                                {#if entry.deadwood_cards.length > 0}
-                                    <div class="flex flex-col gap-1 rounded-lg border border-dashed p-2">
-                                        <span class="text-muted-foreground text-[10px] font-semibold uppercase">
-                                            Deadwood ({entry.deadwood})
-                                        </span>
-                                        <div class="flex flex-wrap gap-1">
-                                            {#each entry.deadwood_cards as card (cardKey(card))}
-                                                <PlayingCard {card} size="sm" />
-                                            {/each}
-                                        </div>
-                                    </div>
-                                {/if}
-                            </div>
-                        {/if}
-                    </div>
-                {/each}
-            </div>
+            <TongitsShowdown
+                standings={gameState.standings}
+                seats={activeMatch.seats}
+                winnerSeatId={gameState.winnerSeatId}
+                winReason={gameState.winReason}
+                variant="hand"
+            />
         </div>
     {/if}
 
@@ -493,18 +439,18 @@
                 {:else if isFighting && gameState.fight}
                     <Badge class="bg-amber-500 text-zinc-950 hover:bg-amber-500">
                         <Swords class="mr-1 size-3" aria-hidden="true" />
-                        Fight called by {seatName(gameState.fight.caller_seat_id)}
+                        Fight called by {seatName(gameState.fight.callerSeatId)}
                     </Badge>
                 {:else if isHandOver}
                     <Badge class="bg-amber-500 text-zinc-950 hover:bg-amber-500">
-                        Hand #{gameState.hand_number} Complete
+                        Hand #{gameState.handNumber} Complete
                     </Badge>
                 {:else if currentTurnSeat}
                     <Badge variant="secondary" class="bg-white/15 text-white hover:bg-white/15">
-                        Waiting on {currentTurnSeat.username} ({gameState.turn_phase})
+                        Waiting on {currentTurnSeat.username} ({gameState.turnPhase})
                     </Badge>
                 {/if}
-                {#if myPublicSeat?.fight_blocked}
+                {#if myPublicSeat?.fightBlocked}
                     <Badge class="bg-amber-600 text-white hover:bg-amber-600">
                         <ShieldAlert class="mr-1 size-3" aria-hidden="true" />
                         Fight Blocked (Sapaw-ed)
@@ -513,7 +459,7 @@
             </div>
 
             <span class="font-mono text-[11px] text-white/75">
-                Turn {gameState.turn_count + (gameState.phase === 'playing' ? 1 : 0)} · Stock {gameState.stock_count}
+                Turn {gameState.turnCount + (gameState.phase === 'playing' ? 1 : 0)} · Stock {gameState.stockCount}
             </span>
         </div>
 
@@ -528,10 +474,10 @@
                     : 'cursor-default opacity-90'}"
             >
                 <div class="relative">
-                    <CardBack size="lg" count={gameState.stock_count} />
+                    <CardBack size="lg" count={gameState.stockCount} />
                 </div>
                 <span class="text-xs font-semibold tracking-wide uppercase">
-                    Stock ({gameState.stock_count})
+                    Stock ({gameState.stockCount})
                 </span>
             </button>
 
@@ -543,10 +489,10 @@
                     ? 'cursor-pointer ring-2 ring-emerald-300 hover:-translate-y-0.5 hover:bg-white/10'
                     : 'cursor-default'}"
             >
-                {#if gameState.discard_pile_top}
-                    <PlayingCard card={gameState.discard_pile_top} size="lg" />
+                {#if gameState.discardPileTop}
+                    <PlayingCard card={gameState.discardPileTop} size="lg" />
                     <span class="text-xs font-semibold tracking-wide uppercase">
-                        Discard ({formatCard(gameState.discard_pile_top)})
+                        Discard ({formatCard(gameState.discardPileTop)})
                     </span>
                 {:else}
                     <div
@@ -563,20 +509,20 @@
         <div class="flex flex-col gap-2">
             <div class="flex items-center justify-between text-xs text-white/80">
                 <span class="font-semibold tracking-wide uppercase">
-                    Exposed Melds ({gameState.exposed_melds.length})
+                    Exposed Melds ({gameState.exposedMelds.length})
                 </span>
                 {#if canSapaw}
                     <span class="font-medium text-amber-300">Click any meld to Sapaw selected card(s)</span>
                 {/if}
             </div>
 
-            {#if gameState.exposed_melds.length === 0}
+            {#if gameState.exposedMelds.length === 0}
                 <p class="rounded-xl border border-dashed border-white/25 px-3 py-3 text-center text-xs text-white/65">
                     No exposed Melds yet.
                 </p>
             {:else}
                 <div class="flex flex-wrap gap-2.5">
-                    {#each gameState.exposed_melds as meld (meld.id)}
+                    {#each gameState.exposedMelds as meld (meld.id)}
                         <button
                             type="button"
                             onclick={() => sapawMeld(meld.id)}
@@ -587,7 +533,7 @@
                         >
                             <div class="flex items-center justify-between gap-2 text-[11px]">
                                 <span class="font-semibold text-white">
-                                    {seatName(meld.owner_seat_id)}
+                                    {seatName(meld.ownerSeatId)}
                                 </span>
                                 <Badge variant="secondary" class="h-4 px-1.5 text-[10px] uppercase">
                                     {meld.kind}
@@ -607,7 +553,7 @@
         {#if gameState.events.length > 0}
             <div class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-white/70">
                 {#each gameState.events.slice(-3) as ev, idx (idx)}
-                    <span>{seatName(ev.seat_id)}: {ev.label}</span>
+                    <span>{seatName(ev.seatId)}: {ev.label}</span>
                 {/each}
             </div>
         {/if}
@@ -623,7 +569,7 @@
         </div>
     {:else}
         <div class="bg-card flex flex-col gap-3 rounded-2xl border p-3 sm:p-4">
-            {#if myPublicSeat?.is_dealer}
+            {#if myPublicSeat?.isDealer}
                 <div class="flex items-center justify-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-400">
                     <Crown class="size-3.5" aria-hidden="true" />
                     You are the Dealer this Hand

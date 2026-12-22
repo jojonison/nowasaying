@@ -76,23 +76,40 @@ impl Default for WordySettings {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, db::Json)]
-pub struct PusoyDosSettings {
-    pub flush_tiebreak: String,
-    pub straight_order: String,
-    pub bombs_enabled: bool,
-    pub end_mode: String,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum FlushTiebreak {
+    #[default]
+    RankFirst,
+    SuitFirst,
 }
 
-impl Default for PusoyDosSettings {
-    fn default() -> Self {
-        Self {
-            flush_tiebreak: "rank_first".into(),
-            straight_order: "ace_high".into(),
-            bombs_enabled: false,
-            end_mode: "first_out".into(),
-        }
-    }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum StraightOrder {
+    #[default]
+    AceHigh,
+    AceLow,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum EndMode {
+    #[default]
+    FirstOut,
+    PlayToLast,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, db::Json)]
+pub struct PusoyDosSettings {
+    #[serde(default)]
+    pub flush_tiebreak: FlushTiebreak,
+    #[serde(default)]
+    pub straight_order: StraightOrder,
+    #[serde(default)]
+    pub bombs_enabled: bool,
+    #[serde(default)]
+    pub end_mode: EndMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, db::Json, Default)]

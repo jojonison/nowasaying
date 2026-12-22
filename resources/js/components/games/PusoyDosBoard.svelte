@@ -13,14 +13,14 @@
     import { Button } from '@/components/ui/button';
     import { playCardSnap, playTurnChime } from '@/lib/audio';
     import type {
-        ActiveMatchView,
+        ActiveMatchBase,
         PusoyDosPublicState,
         RoomMembershipRole,
     } from '@/types';
 
     interface Props {
         roomCode: string;
-        activeMatch: ActiveMatchView;
+        activeMatch: ActiveMatchBase;
         gameState: PusoyDosPublicState;
         myHand: PlayingCardData[] | null;
         mySeatId: number | null;
@@ -37,18 +37,18 @@
     const pageErrors = $derived((page.props.errors as Record<string, string> | undefined) ?? {});
     const isSpectator = $derived(myRole === 'spectator' || mySeatId === null);
     const isMyTurn = $derived(
-        mySeatId !== null && gameState.current_seat_id === mySeatId && gameState.phase === 'playing',
+        mySeatId !== null && gameState.currentSeatId === mySeatId && gameState.phase === 'playing',
     );
     const hasFreeControl = $derived(isMyTurn && gameState.trick === null);
     const mustIncludeKey = $derived(
-        isMyTurn && gameState.must_include_card ? cardKey(gameState.must_include_card) : null,
+        isMyTurn && gameState.mustIncludeCard ? cardKey(gameState.mustIncludeCard) : null,
     );
     const currentTurnSeat = $derived(
-        activeMatch.seats.find((s) => s.id === gameState.current_seat_id) ?? null,
+        activeMatch.seats.find((s) => s.id === gameState.currentSeatId) ?? null,
     );
     const lastPlayedSeat = $derived(
         gameState.trick
-            ? (activeMatch.seats.find((s) => s.id === gameState.trick?.last_seat_id) ?? null)
+            ? (activeMatch.seats.find((s) => s.id === gameState.trick?.lastSeatId) ?? null)
             : null,
     );
     const opponents = $derived(
@@ -75,11 +75,11 @@
     });
 
     function seatCount(seatId: number): number {
-        return gameState.seat_card_counts[String(seatId)] ?? 0;
+        return gameState.seatCardCounts[String(seatId)] ?? 0;
     }
 
     function seatStanding(seatId: number) {
-        return gameState.standings.find((s) => s.seat_id === seatId) ?? null;
+        return gameState.standings.find((s) => s.seatId === seatId) ?? null;
     }
 
     function ordinal(n: number): string {
@@ -92,7 +92,7 @@
     const myStanding = $derived(mySeatId !== null ? seatStanding(mySeatId) : null);
 
     function seatActionLabel(seatId: number): string | null {
-        const action = gameState.seat_last_actions[String(seatId)];
+        const action = gameState.seatLastActions[String(seatId)];
         if (action === 'passed') return 'Passed';
         if (action === 'skipped') return 'Skipped';
         if (action === 'forfeited') return 'Forfeited';
@@ -169,18 +169,18 @@
     </div>
 
     <!-- Excluded Cards face-up bar -->
-    {#if gameState.excluded_cards.length > 0}
+    {#if gameState.excludedCards.length > 0}
         <div class="bg-muted/40 flex flex-col gap-2 rounded-xl border p-3">
             <div class="flex items-center justify-between gap-2 text-xs">
                 <span class="font-semibold tracking-wide uppercase">
-                    Excluded Cards ({gameState.excluded_cards.length})
+                    Excluded Cards ({gameState.excludedCards.length})
                 </span>
                 <span class="text-muted-foreground">
-                    Revealed face-up · lowest card in play: {formatCard(gameState.opening_card)}
+                    Revealed face-up · lowest card in play: {formatCard(gameState.openingCard)}
                 </span>
             </div>
             <div class="flex flex-wrap gap-1.5">
-                {#each gameState.excluded_cards as card (cardKey(card))}
+                {#each gameState.excludedCards as card (cardKey(card))}
                     <PlayingCard {card} size="sm" />
                 {/each}
             </div>
@@ -212,7 +212,7 @@
                         {:else if seat.isCurrentTurn}
                             <Badge variant="default" class="h-5 px-1.5 text-[10px]">Turn</Badge>
                         {/if}
-                        {#if gameState.control_seat_id === seat.id && gameState.trick === null && !seatStanding(seat.id)}
+                        {#if gameState.controlSeatId === seat.id && gameState.trick === null && !seatStanding(seat.id)}
                             <Badge variant="secondary" class="h-5 gap-0.5 px-1.5 text-[10px]">
                                 <Crown class="size-2.5" aria-hidden="true" />
                                 Control
@@ -247,9 +247,9 @@
                     Waiting on {currentTurnSeat.username}
                 </Badge>
             {/if}
-            {#if gameState.must_include_card && isMyTurn}
+            {#if gameState.mustIncludeCard && isMyTurn}
                 <Badge class="bg-emerald-500 text-white hover:bg-emerald-500">
-                    Opening lead must include {formatCard(gameState.must_include_card)}
+                    Opening lead must include {formatCard(gameState.mustIncludeCard)}
                 </Badge>
             {/if}
         </div>
@@ -257,16 +257,16 @@
         {#if gameState.trick}
             <div class="flex flex-col items-center gap-2.5">
                 <div class="flex flex-wrap items-center justify-center gap-2">
-                    {#each gameState.trick.last_cards as card (cardKey(card))}
+                    {#each gameState.trick.lastCards as card (cardKey(card))}
                         <PlayingCard {card} size="lg" />
                     {/each}
                 </div>
                 <div class="text-center">
-                    <p class="text-sm font-semibold">{gameState.trick.last_combo_label}</p>
+                    <p class="text-sm font-semibold">{gameState.trick.lastComboLabel}</p>
                     <p class="text-xs text-white/75">
-                        Played by {lastPlayedSeat?.username ?? `Seat #${gameState.trick.last_seat_id}`}
-                        {#if gameState.trick.passed_seat_ids.length > 0}
-                            · {gameState.trick.passed_seat_ids.length} passed
+                        Played by {lastPlayedSeat?.username ?? `Seat #${gameState.trick.lastSeatId}`}
+                        {#if gameState.trick.passedSeatIds.length > 0}
+                            · {gameState.trick.passedSeatIds.length} passed
                         {/if}
                     </p>
                 </div>
@@ -275,8 +275,8 @@
             <div class="text-center">
                 <p class="font-serif text-xl font-medium">Open Trick</p>
                 <p class="mt-1 text-xs text-white/75">
-                    {#if gameState.must_include_card}
-                        Lead any legal combo containing {formatCard(gameState.must_include_card)}.
+                    {#if gameState.mustIncludeCard}
+                        Lead any legal combo containing {formatCard(gameState.mustIncludeCard)}.
                     {:else}
                         Control holder may lead any Single, Pair, Triple, or 5-card combo.
                     {/if}
@@ -287,7 +287,7 @@
         {#if gameState.events.length > 0}
             <div class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-white/70">
                 {#each gameState.events.slice(-3) as ev, idx (idx)}
-                    <span>{seatName(ev.seat_id)}: {ev.label}</span>
+                    <span>{seatName(ev.seatId)}: {ev.label}</span>
                 {/each}
             </div>
         {/if}

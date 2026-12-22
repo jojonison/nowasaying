@@ -4,8 +4,8 @@ use app::events::MatchUpdated;
 use app::games::cards::{Card, DeckShuffler, FixedDeckShuffler, standard_deck};
 use app::games::tongits::{MeldKind, TongitsPhase, TongitsState, TurnPhase};
 use app::models::{
-    GameKind, GameMatch, MatchStatus, Player, Room, RoomMembershipRole, Seat, SeatStatus, TongitsHandResult,
-    TongitsMeld,
+    GameKind, GameMatch, MatchStatus, Player, Room, RoomMembershipRole, Seat, SeatOutcome, SeatStatus,
+    TongitsHandResult, TongitsMeld,
 };
 use laravel::broadcast;
 use laravel::model::update;
@@ -149,11 +149,12 @@ async fn two_and_three_player_deals_hide_private_hands_and_stock_order(app: Appl
         .assert_ok()
         .assert_inertia()
         .component("Rooms/Show")
-        .satisfies("myTongitsHand", |hand: Vec<Card>| {
+        .equals("activeMatch.game", "tongits")
+        .satisfies("activeMatch.myHand", |hand: Vec<Card>| {
             hand.len() == 12 && hand.contains(&card("5C")) && !hand.contains(&card("4D")) && !hand.contains(&card("AD"))
         })
-        .satisfies("tongitsState", |st: serde_json::Value| {
-            st["stock_count"] == 27
+        .satisfies("activeMatch.state", |st: serde_json::Value| {
+            st["stockCount"] == 27
                 && st.get("stock").is_none()
                 && st.get("hands").is_none()
                 && st.get("private").is_none()
@@ -228,14 +229,14 @@ async fn strict_discard_pickup_meld_validation_sapaw_and_instant_tongits(app: Ap
     // Seat 1 cannot pick up solely to Sapaw (only 1 card sent -> 422!).
     app.post(format!("{base}/pickup-discard"))
         .acting_as(&players[1])
-        .json(json!({ "handCards": cards_array(&["7D"]) }))
+        .json(json!({ "hand_cards": cards_array(&["7D"]) }))
         .await
         .assert_status(422);
 
     // Seat 1 picks up 4D with 2D+3D -> valid new Run exposed!
     app.post(format!("{base}/pickup-discard"))
         .acting_as(&players[1])
-        .json(json!({ "handCards": cards_array(&["2D", "3D"]) }))
+        .json(json!({ "hand_cards": cards_array(&["2D", "3D"]) }))
         .await
         .assert_redirect();
 
@@ -245,6 +246,19 @@ async fn strict_discard_pickup_meld_validation_sapaw_and_instant_tongits(app: Ap
     assert_eq!(st_mid.public.exposed_melds[2].kind, MeldKind::Run);
     assert_eq!(st_mid.public.discard_pile_top, None);
     let set_7_id = st_mid.public.exposed_melds[0].id.clone();
+
+    // Ensure own_cards never leaks over the wire in exposedMelds.
+    app.get(format!("/rooms/{}", room.code))
+        .acting_as(&players[1])
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .satisfies("activeMatch.state.exposedMelds", |melds: Vec<serde_json::Value>| {
+            melds.len() == 3
+                && melds
+                    .iter()
+                    .all(|m| m.get("own_cards").is_none() && m.get("ownCards").is_none())
+        });
 
     // Invalid Q-K-A run is rejected with 422!
     app.post(format!("{base}/meld"))
@@ -256,7 +270,7 @@ async fn strict_discard_pickup_meld_validation_sapaw_and_instant_tongits(app: Ap
     // Seat 1 Sapaws 7D onto Seat 0's exposed 7s -> sets fight_blocked on Seat 0!
     app.post(format!("{base}/sapaw"))
         .acting_as(&players[1])
-        .json(json!({ "meldId": set_7_id, "cards": cards_array(&["7D"]) }))
+        .json(json!({ "meld_id": set_7_id, "cards": cards_array(&["7D"]) }))
         .await
         .assert_redirect();
 
@@ -299,9 +313,9 @@ async fn strict_discard_pickup_meld_validation_sapaw_and_instant_tongits(app: Ap
     let done_seats = app.scope(async || completed.seats_in_order().await).await?;
     assert_eq!(done_seats[0].id, seats[0].id);
     assert_eq!(done_seats[0].placement, Some(1));
-    assert_eq!(done_seats[0].outcome.as_deref(), Some("tongits_win"));
+    assert_eq!(done_seats[0].outcome, Some(SeatOutcome::TongitsWin));
     assert_eq!(done_seats[1].placement, Some(2));
-    assert_eq!(done_seats[1].outcome.as_deref(), Some("loss"));
+    assert_eq!(done_seats[1].outcome, Some(SeatOutcome::Loss));
 
     broadcasts.assert_broadcasted_where::<MatchUpdated>(|event| {
         event.payload["match_id"] == gm.id && event.payload["status"] == "completed"
@@ -313,8 +327,11 @@ async fn strict_discard_pickup_meld_validation_sapaw_and_instant_tongits(app: Ap
         .assert_ok()
         .assert_inertia()
         .component("Rooms/Show")
-        .satisfies("lastCompletedTongits", |c: serde_json::Value| {
-            c["matchId"] == gm.id && c["winnerPlayerId"] == players[0].id && c["winMethod"] == "tongits"
+        .satisfies("lastCompletedMatch", |c: serde_json::Value| {
+            c["game"] == "tongits"
+                && c["matchId"] == gm.id
+                && c["winnerPlayerId"] == players[0].id
+                && c["winMethod"] == "tongits"
         });
 
     Ok(())
@@ -347,7 +364,7 @@ async fn four_player_room_keeps_spectator_and_rotates_them_in_with_winner_as_dea
         .assert_ok()
         .assert_inertia()
         .satisfies("myRole", |r: RoomMembershipRole| r == RoomMembershipRole::Spectator)
-        .satisfies("myTongitsHand", |h: serde_json::Value| h.is_null());
+        .satisfies("activeMatch.myHand", |h: serde_json::Value| h.is_null());
 
     app.post(format!("/rooms/{}/matches/{}/tongits/draw-stock", room.code, m1.id))
         .acting_as(&players[3])
@@ -470,7 +487,7 @@ async fn fight_sapaw_block_secret_meld_rejection_and_hidden_info(app: Applicatio
         .assert_redirect();
     app.post(format!("{base}/sapaw"))
         .acting_as(&players[1])
-        .json(json!({ "meldId": set_id, "cards": cards_array(&["7D"]) }))
+        .json(json!({ "meld_id": set_id, "cards": cards_array(&["7D"]) }))
         .await
         .assert_redirect();
     app.post(format!("{base}/discard"))
@@ -522,13 +539,13 @@ async fn fight_sapaw_block_secret_meld_rejection_and_hidden_info(app: Applicatio
         .await
         .assert_ok()
         .assert_inertia()
-        .satisfies("tongitsState", |st: serde_json::Value| {
+        .satisfies("activeMatch.state", |st: serde_json::Value| {
             st["phase"] == "fighting"
                 && st.get("hands").is_none()
                 && st.get("stock").is_none()
                 && st["standings"].as_array().is_some_and(|a| a.is_empty())
         })
-        .satisfies("myTongitsHand", |hand: Vec<Card>| {
+        .satisfies("activeMatch.myHand", |hand: Vec<Card>| {
             !hand.contains(&card("AC")) && !hand.contains(&card("9D"))
         });
 
@@ -773,7 +790,7 @@ async fn stock_out_burned_auto_loses_and_all_burned_tie_goes_to_last_drawer(app:
         .unwrap();
     assert!(p1_standing.is_burned);
     assert_eq!(p1_standing.deadwood, 0);
-    assert_eq!(p1_standing.outcome, "burned");
+    assert_eq!(p1_standing.outcome, SeatOutcome::Burned);
 
     let db_results = app
         .scope(async || {

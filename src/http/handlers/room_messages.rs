@@ -4,8 +4,9 @@ use laravel::model::create;
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
+use crate::actions::rooms;
 use crate::events::RoomMessageSent;
-use crate::models::{Player, RECENT_ROOM_MESSAGES_LIMIT, Room, RoomMessage, RoomMessageSummary};
+use crate::models::{Player, RECENT_ROOM_MESSAGES_LIMIT, RoomMessage, RoomMessageSummary};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -15,7 +16,7 @@ pub struct StoreRoomMessage {
 }
 
 pub async fn index(Params(raw_code): Params<String>, player: Authenticated<Player>) -> laravel::Result<Json<Value>> {
-    let room = require_open_member_room(&raw_code, player.id).await?;
+    let (room, _) = rooms::require_open_member_room(&raw_code, player.id, "Join this room to access chat.").await?;
     let messages = RoomMessage::recent_for_room(room.id, RECENT_ROOM_MESSAGES_LIMIT).await?;
 
     Ok(Json(json!({ "messages": messages })))
@@ -26,14 +27,14 @@ pub async fn store(
     player: Authenticated<Player>,
     Valid(form): Valid<StoreRoomMessage>,
 ) -> laravel::Result<(StatusCode, Json<Value>)> {
-    let room = require_open_member_room(&raw_code, player.id).await?;
+    let (room, _) = rooms::require_open_member_room(&raw_code, player.id, "Join this room to access chat.").await?;
     let body = form.body.trim().to_string();
     let room_id = room.id;
     let room_code = room.code.clone();
     let player_id = player.id;
     let username = player.username.clone();
 
-    let summary = db::transaction(async |_| {
+    let (summary, event) = db::transaction(async |_| {
         let message = create!(RoomMessage {
             room_id,
             player_id,
@@ -42,29 +43,16 @@ pub async fn store(
         .await?;
 
         let summary = RoomMessageSummary::from_message(&message, username);
-
-        RoomMessageSent {
+        let event = RoomMessageSent {
             code: room_code,
             message: summary.clone(),
-        }
-        .dispatch()
-        .await?;
+        };
 
-        Ok::<_, laravel::Error>(summary)
+        Ok::<_, laravel::Error>((summary, event))
     })
     .await?;
 
+    event.dispatch().await?;
+
     Ok((StatusCode::CREATED, Json(json!({ "message": summary }))))
-}
-
-async fn require_open_member_room(raw_code: &str, player_id: u64) -> laravel::Result<Room> {
-    let Some(room) = Room::find_open_by_code(raw_code).await? else {
-        laravel::abort!(404, "Room not found or closed.");
-    };
-
-    if !room.is_member(player_id).await? {
-        laravel::abort!(403, "Join this room to access chat.");
-    }
-
-    Ok(room)
 }

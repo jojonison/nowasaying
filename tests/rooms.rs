@@ -1,6 +1,7 @@
 use app::events::{MatchUpdated, RoomUpdated};
 use app::models::{
-    GameKind, GameMatch, MatchStatus, Player, Room, RoomMembership, RoomMembershipRole, RoomStatus, SeatStatus,
+    EndMode, FlushTiebreak, GameKind, GameMatch, MatchStatus, Player, Room, RoomMembership, RoomMembershipRole,
+    RoomStatus, SeatOutcome, SeatStatus, StraightOrder,
 };
 use laravel::broadcast;
 use laravel::testing::prelude::*;
@@ -246,10 +247,10 @@ async fn only_host_can_update_selected_game_and_settings(app: Application) -> la
     assert_eq!(updated.settings.wordy.rack_size, 19);
     assert_eq!(updated.settings.wordy.round_seconds, 15);
     assert_eq!(updated.settings.wordy.target_wins, 5);
-    assert_eq!(updated.settings.pusoy_dos.flush_tiebreak, "suit_first");
-    assert_eq!(updated.settings.pusoy_dos.straight_order, "ace_low");
+    assert_eq!(updated.settings.pusoy_dos.flush_tiebreak, FlushTiebreak::SuitFirst);
+    assert_eq!(updated.settings.pusoy_dos.straight_order, StraightOrder::AceLow);
     assert!(updated.settings.pusoy_dos.bombs_enabled);
-    assert_eq!(updated.settings.pusoy_dos.end_mode, "play_to_last");
+    assert_eq!(updated.settings.pusoy_dos.end_mode, EndMode::PlayToLast);
     assert!(updated.settings.tongits.jackpot_mode);
 
     broadcasts.assert_broadcasted_where::<RoomUpdated>(|event| {
@@ -375,15 +376,9 @@ async fn spectators_join_active_match_with_public_state_only_and_auto_seat_next_
     let first_match = app
         .scope(async || {
             let room = Room::query().filter(Room::code.eq(&code)).first_or_fail().await?;
-            let mut m = room.active_match().await?.expect("active match");
-            laravel::model::update!(m {
-                state: json!({
-                    "public": { "phase": "playing", "rack": ["A", "B"] },
-                    "private": { "hands": { "secret": ["AS"] }, "submissions": ["HELLO"] }
-                }),
-            })
-            .await?;
-            Ok::<_, laravel::Error>(m)
+            room.active_match()
+                .await?
+                .ok_or_else(|| laravel::Error::msg("missing active match"))
         })
         .await?;
 
@@ -399,7 +394,8 @@ async fn spectators_join_active_match_with_public_state_only_and_auto_seat_next_
         .assert_inertia()
         .equals("myRole", "seated")
         .has("mySeatId")
-        .scope("room.activeMatch.state", |s| {
+        .equals("activeMatch.game", "wordy")
+        .scope("activeMatch.state", |s| {
             s.equals("phase", "playing")
                 .missing("private")
                 .missing("hands")
@@ -413,7 +409,8 @@ async fn spectators_join_active_match_with_public_state_only_and_auto_seat_next_
         .assert_inertia()
         .equals("myRole", "spectator")
         .equals("mySeatId", serde_json::Value::Null)
-        .scope("room.activeMatch.state", |s| {
+        .equals("activeMatch.mySubmission", serde_json::Value::Null)
+        .scope("activeMatch.state", |s| {
             s.equals("phase", "playing")
                 .missing("private")
                 .missing("hands")
@@ -444,7 +441,7 @@ async fn spectators_join_active_match_with_public_state_only_and_auto_seat_next_
         .assert_inertia()
         .equals("myRole", "seated")
         .satisfies("mySeatId", |id: Option<u64>| id.is_some())
-        .has_count("room.activeMatch.seats", 3);
+        .has_count("activeMatch.seats", 3);
 
     Ok(())
 }
@@ -545,7 +542,7 @@ async fn host_can_force_skip_forfeit_seat_and_abort_active_match(app: Applicatio
         })
         .await?;
     assert_eq!(forfeited_seat.status, SeatStatus::Forfeited);
-    assert_eq!(forfeited_seat.outcome.as_deref(), Some("forfeited"));
+    assert_eq!(forfeited_seat.outcome, Some(SeatOutcome::Forfeited));
     assert_eq!(after_forfeit.current_seat_id, Some(third_seat.id));
 
     broadcasts.assert_broadcasted_where::<MatchUpdated>(|event| {
@@ -572,7 +569,7 @@ async fn host_can_force_skip_forfeit_seat_and_abort_active_match(app: Applicatio
         .await
         .assert_ok()
         .assert_inertia()
-        .equals("room.activeMatch", serde_json::Value::Null);
+        .equals("activeMatch", serde_json::Value::Null);
 
     Ok(())
 }
@@ -683,11 +680,20 @@ async fn kicked_player_reloading_room_during_active_match_is_redirected_home_and
         })
         .await?;
 
+    let kick_broadcasts = broadcast::fake();
+
     app.post(format!("/rooms/{code}/seats/{p2_seat_id}/forfeit"))
         .acting_as(&host)
         .json(serde_json::json!({ "kick": true }))
         .await
         .assert_redirect();
+
+    kick_broadcasts.assert_broadcasted_where::<MatchUpdated>(|event| {
+        event.channels == [format!("presence-rooms.{code}")] && event.payload["reason"] == "seat_forfeited"
+    });
+    kick_broadcasts.assert_broadcasted_where::<RoomUpdated>(|event| {
+        event.channels == [format!("presence-rooms.{code}")] && event.payload["reason"] == "member_left"
+    });
 
     let p2_member_after_kick = app
         .scope(async || {
@@ -714,6 +720,15 @@ async fn kicked_player_reloading_room_during_active_match_is_redirected_home_and
         .await
         .assert_redirect_to("/");
 
+    // Submitting POST /rooms/join while forfeited from the active match must also be blocked.
+    let join_res = app
+        .post("/rooms/join")
+        .acting_as(&p2)
+        .json(serde_json::json!({ "code": code }))
+        .await;
+    join_res.assert_status(422);
+    assert!(join_res.json()["errors"]["code"].is_array());
+
     let p2_member_still_absent = app
         .scope(async || {
             let room = Room::query().filter(Room::code.eq(&code)).first_or_fail().await?;
@@ -724,13 +739,17 @@ async fn kicked_player_reloading_room_during_active_match_is_redirected_home_and
 
     broadcasts.assert_not_broadcasted::<RoomUpdated>();
 
-    // Once the active match ends, the kicked player may explicitly rejoin the Room.
+    // Once the active match ends, the kicked player may explicitly rejoin via POST /rooms/join.
     app.post(format!("/rooms/{code}/matches/{match_id}/abort"))
         .acting_as(&host)
         .await
         .assert_redirect();
 
-    app.get(format!("/rooms/{code}")).acting_as(&p2).await.assert_ok();
+    app.post("/rooms/join")
+        .acting_as(&p2)
+        .json(serde_json::json!({ "code": code }))
+        .await
+        .assert_redirect_to(format!("/rooms/{code}"));
 
     let p2_rejoined = app
         .scope(async || {
@@ -791,7 +810,7 @@ async fn host_launching_match_with_inline_game_and_settings_persists_and_launche
         .await?;
 
     assert_eq!(room.selected_game, GameKind::PusoyDos);
-    assert_eq!(room.settings.pusoy_dos.end_mode, "play_to_last");
+    assert_eq!(room.settings.pusoy_dos.end_mode, EndMode::PlayToLast);
     assert!(room.settings.pusoy_dos.bombs_enabled);
     assert_eq!(active.game, GameKind::PusoyDos);
     assert_eq!(active.state["public"]["rules"]["end_mode"], "play_to_last");

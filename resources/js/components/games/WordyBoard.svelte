@@ -394,9 +394,8 @@
                 'isHost',
                 'myRole',
                 'mySeatId',
-                'wordyState',
-                'myWordySubmission',
-                'completedWordyMatch',
+                'activeMatch',
+                'lastCompletedMatch',
                 'serverNowMs',
             ],
         });
@@ -638,7 +637,7 @@
                         <ul class="flex flex-col gap-1.5">
                             {#each wordy.standings as standing (standing.playerId)}
                                 <li
-                                    class="flex items-center justify-between rounded-lg border px-3 py-2 text-sm {standing.outcome === 'won'
+                                    class="flex items-center justify-between rounded-lg border px-3 py-2 text-sm {standing.outcome === 'win'
                                         ? 'border-amber-500/50 bg-amber-500/10'
                                         : 'bg-background'}"
                                 >

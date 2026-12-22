@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::games::wordy::wordlist::{RackGenerator, Wordlist};
-use crate::models::WordySettings;
+use crate::models::{SeatOutcome, WordySettings};
 
 pub const GRACE_WINDOW_MS: i64 = 1_000;
 pub const NEXT_ROUND_DELAY_MS: i64 = 8_000;
@@ -111,7 +111,7 @@ pub struct StandingsEntry {
     pub score: u32,
     pub placement: i32,
     pub is_forfeited: bool,
-    pub outcome: String,
+    pub outcome: SeatOutcome,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -538,18 +538,18 @@ fn complete_match(state: &mut WordyMatchState, winner_player_id: Option<u64>) {
             prev_key = Some(key);
         }
         let outcome = if is_forfeited {
-            "forfeited"
+            SeatOutcome::Forfeited
         } else if is_winner {
-            "won"
+            SeatOutcome::Win
         } else {
-            "lost"
+            SeatOutcome::Loss
         };
         standings.push(StandingsEntry {
             player_id,
             score,
             placement: current_placement,
             is_forfeited,
-            outcome: outcome.into(),
+            outcome,
         });
     }
 
@@ -675,10 +675,10 @@ mod tests {
         assert_eq!(round.winning_word.as_deref(), Some("crates"));
         assert_eq!(state.public.standings[0].player_id, 1);
         assert_eq!(state.public.standings[0].placement, 1);
-        assert_eq!(state.public.standings[0].outcome, "won");
+        assert_eq!(state.public.standings[0].outcome, SeatOutcome::Win);
         assert_eq!(state.public.standings[1].player_id, 2);
         assert_eq!(state.public.standings[1].placement, 2);
-        assert_eq!(state.public.standings[1].outcome, "lost");
+        assert_eq!(state.public.standings[1].outcome, SeatOutcome::Loss);
     }
 
     #[test]

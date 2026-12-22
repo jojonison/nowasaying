@@ -1,6 +1,6 @@
 use app::models::{
-    GameKind, GameMatch, MatchStatus, Player, PusoyDosHand, Room, RoomSettings, Seat, TongitsHandResult, TongitsMeld,
-    WordySubmission,
+    GameKind, GameMatch, MatchStatus, Player, PusoyDosHand, Room, RoomSettings, Seat, SeatOutcome, TongitsHandResult,
+    TongitsMeld, WordySubmission,
 };
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
@@ -42,8 +42,8 @@ async fn create_match_with_seats(
             _ => None,
         };
         let outcome = match (status, winner) {
-            (MatchStatus::Completed, Some(w)) if w.id == player.id => Some("winner".to_string()),
-            (MatchStatus::Completed, Some(_)) => Some("lost".to_string()),
+            (MatchStatus::Completed, Some(w)) if w.id == player.id => Some(SeatOutcome::Win),
+            (MatchStatus::Completed, Some(_)) => Some(SeatOutcome::Loss),
             _ => None,
         };
 
@@ -697,29 +697,26 @@ async fn pusoy_dos_stats_and_player_highlights_rank_hands_and_filter_period(app:
                 room_id: room.id,
                 game: GameKind::PusoyDos,
                 status: MatchStatus::Completed,
-                state: json!({
-                    "public": {
-                        "standings": [
-                            { "seat_id": 1, "player_id": bob.id, "placement": 1, "outcome": "win", "cards_remaining": 0 },
-                            { "seat_id": 2, "player_id": alice.id, "placement": 2, "outcome": "loss", "cards_remaining": 6 },
-                            { "seat_id": 3, "player_id": carol.id, "placement": 3, "outcome": "loss", "cards_remaining": 10 }
-                        ]
-                    }
-                }),
+                state: json!({}),
                 winner_player_id: Some(bob.id),
                 ended_at: Some(yesterday),
             })
             .await?;
-            for (idx, (p, pl, out)) in [(&bob, 1, "win"), (&alice, 2, "loss"), (&carol, 3, "loss")]
-                .into_iter()
-                .enumerate()
+            for (idx, (p, pl, out, left)) in [
+                (&bob, 1, SeatOutcome::Win, 0),
+                (&alice, 2, SeatOutcome::Loss, 6),
+                (&carol, 3, SeatOutcome::Loss, 10),
+            ]
+            .into_iter()
+            .enumerate()
             {
                 laravel::model::create!(Seat {
                     match_id: m_yesterday.id,
                     player_id: p.id,
                     seat_order: idx as i32,
                     placement: Some(pl),
-                    outcome: Some(out.to_string()),
+                    outcome: Some(out),
+                    cards_remaining: Some(left),
                 })
                 .await?;
             }
@@ -729,25 +726,22 @@ async fn pusoy_dos_stats_and_player_highlights_rank_hands_and_filter_period(app:
                 room_id: room.id,
                 game: GameKind::PusoyDos,
                 status: MatchStatus::Completed,
-                state: json!({
-                    "public": {
-                        "standings": [
-                            { "seat_id": 4, "player_id": alice.id, "placement": 1, "outcome": "win", "cards_remaining": 0 },
-                            { "seat_id": 5, "player_id": bob.id, "placement": 2, "outcome": "loss", "cards_remaining": 4 }
-                        ]
-                    }
-                }),
+                state: json!({}),
                 winner_player_id: Some(alice.id),
                 ended_at: Some(today),
             })
             .await?;
-            for (idx, (p, pl, out)) in [(&alice, 1, "win"), (&bob, 2, "loss")].into_iter().enumerate() {
+            for (idx, (p, pl, out, left)) in [(&alice, 1, SeatOutcome::Win, 0), (&bob, 2, SeatOutcome::Loss, 4)]
+                .into_iter()
+                .enumerate()
+            {
                 laravel::model::create!(Seat {
                     match_id: m_today.id,
                     player_id: p.id,
                     seat_order: idx as i32,
                     placement: Some(pl),
-                    outcome: Some(out.to_string()),
+                    outcome: Some(out),
+                    cards_remaining: Some(left),
                 })
                 .await?;
             }

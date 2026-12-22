@@ -6,8 +6,6 @@ use serde_json::Value;
 
 use crate::models::{GameKind, Player, Room};
 
-const PRIVATE_STATE_KEYS: &[&str] = &["private", "hands", "submissions", "secret_melds", "stock_order"];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchStatus {
@@ -21,6 +19,17 @@ pub enum MatchStatus {
 pub enum SeatStatus {
     Active,
     Forfeited,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum SeatOutcome {
+    Win,
+    Loss,
+    Forfeited,
+    TongitsWin,
+    Burned,
+    Fold,
 }
 
 #[model(table = "matches")]
@@ -44,25 +53,6 @@ pub struct GameMatch {
 }
 
 impl GameMatch {
-    /// Returns the public subset of Match state safe to expose to Spectators and Room broadcasts.
-    ///
-    /// Games that store `{ "public": ..., "private": ... }` have only `"public"` returned;
-    /// otherwise known private top-level keys are stripped defensively.
-    pub fn public_state(&self) -> Value {
-        if let Some(public) = self.state.get("public") {
-            return public.clone();
-        }
-        let Some(obj) = self.state.as_object() else {
-            return self.state.clone();
-        };
-        let filtered = obj
-            .iter()
-            .filter(|(k, _)| !PRIVATE_STATE_KEYS.contains(&k.as_str()))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        Value::Object(filtered)
-    }
-
     pub async fn seats_in_order(&self) -> laravel::Result<Vec<Seat>> {
         Seat::query()
             .with(Seat::player)
@@ -82,7 +72,8 @@ pub struct Seat {
     #[default]
     pub status: SeatStatus,
     pub placement: Option<i32>,
-    pub outcome: Option<String>,
+    pub outcome: Option<SeatOutcome>,
+    pub cards_remaining: Option<i32>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

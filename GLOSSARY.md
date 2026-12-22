@@ -27,7 +27,7 @@ A single play session of one **Game** launched inside a **Room** from start to f
 _Avoid_: Game session, playthrough, round
 
 **Seat**:
-A **Player**'s live position in an active **Match**, held across temporary disconnects until the **Player** reconnects or the **Host** forfeits or removes them.
+A **Player**'s live position in an active **Match**, held across temporary disconnects until the **Player** reconnects or the **Host** forfeits or removes them. A **Player** whose **Seat** is forfeited and who is no longer in the **Room** cannot re-enter until that **Match** ends.
 _Avoid_: Slot, connection, participant
 
 **Spectator**:

@@ -17,9 +17,10 @@
         UserMinus,
         Users,
     } from '@lucide/svelte';
-    import { formatCard, cardKey, PlayingCard } from '@/components/cards';
+    import { formatCard } from '@/components/cards';
     import PusoyDosBoard from '@/components/games/PusoyDosBoard.svelte';
     import TongitsBoard from '@/components/games/TongitsBoard.svelte';
+    import TongitsShowdown from '@/components/games/TongitsShowdown.svelte';
     import RoomChat from '@/components/room/RoomChat.svelte';
     import { Badge } from '@/components/ui/badge';
     import { Button, buttonVariants } from '@/components/ui/button';
@@ -29,73 +30,16 @@
     import { Separator } from '@/components/ui/separator';
     import WordyBoard from '@/components/games/WordyBoard.svelte';
     import AppLayout from '@/layouts/AppLayout.svelte';
-    import type { PlayingCardData } from '@/components/cards';
     import type {
+        ActiveMatchProjection,
         AuthProps,
+        CompletedMatchProjection,
         GameKind,
-        PusoyDosPublicState,
         RoomMembershipRole,
         RoomMessageSummary,
         RoomSettings,
         RoomView,
-        SeatView,
-        TongitsPublicState,
-        TongitsSecretMeld,
-        WordyMySubmission,
-        WordyPublicState,
     } from '@/types';
-
-    interface CompletedStandingView {
-        seatId: number;
-        playerId: number;
-        username: string;
-        placement: number;
-        outcome: string;
-        cardsRemaining: number;
-        highestCard: PlayingCardData | null;
-    }
-
-    interface CompletedPusoyDosView {
-        matchId: number;
-        winnerPlayerId: number | null;
-        standings: CompletedStandingView[];
-        endedAt: string | null;
-    }
-
-    interface CompletedWordyMatchView {
-        id: number;
-        state: WordyPublicState;
-        seats: SeatView[];
-    }
-
-    interface CompletedTongitsStandingView {
-        seatId: number;
-        playerId: number;
-        username: string;
-        placement: number;
-        outcome: string;
-        handCount: number;
-        deadwood: number;
-        isBurned: boolean;
-        secretMelds: TongitsSecretMeld[];
-        deadwoodCards: PlayingCardData[];
-        revealed: boolean;
-        fightRole: string | null;
-    }
-
-    interface CompletedTongitsView {
-        matchId: number;
-        winnerPlayerId: number | null;
-        winnerUsername: string | null;
-        winMethod: string | null;
-        winReason: string | null;
-        turnCount: number;
-        jackpotMode: boolean;
-        handNumber: number;
-        streakCount: number;
-        standings: CompletedTongitsStandingView[];
-        endedAt: string | null;
-    }
 
     interface PresenceMember {
         id: number;
@@ -111,15 +55,8 @@
         myRole: RoomMembershipRole;
         mySeatId: number | null;
         messages: RoomMessageSummary[];
-        pusoyDosState?: PusoyDosPublicState | null;
-        myPusoyDosHand?: PlayingCardData[] | null;
-        lastCompletedPusoyDos?: CompletedPusoyDosView | null;
-        tongitsState?: TongitsPublicState | null;
-        myTongitsHand?: PlayingCardData[] | null;
-        lastCompletedTongits?: CompletedTongitsView | null;
-        wordyState?: WordyPublicState | null;
-        myWordySubmission?: WordyMySubmission | null;
-        completedWordyMatch?: CompletedWordyMatchView | null;
+        activeMatch?: ActiveMatchProjection | null;
+        lastCompletedMatch?: CompletedMatchProjection | null;
         serverNowMs?: number | null;
     }
 
@@ -131,15 +68,8 @@
         myRole,
         mySeatId,
         messages: initialMessages,
-        pusoyDosState = null,
-        myPusoyDosHand = null,
-        lastCompletedPusoyDos = null,
-        tongitsState = null,
-        myTongitsHand = null,
-        lastCompletedTongits = null,
-        wordyState = null,
-        myWordySubmission = null,
-        completedWordyMatch = null,
+        activeMatch = null,
+        lastCompletedMatch = null,
         serverNowMs = null,
     }: Props = $props();
 
@@ -218,15 +148,8 @@
                     'isHost',
                     'myRole',
                     'mySeatId',
-                    'pusoyDosState',
-                    'myPusoyDosHand',
-                    'lastCompletedPusoyDos',
-                    'tongitsState',
-                    'myTongitsHand',
-                    'lastCompletedTongits',
-                    'wordyState',
-                    'myWordySubmission',
-                    'completedWordyMatch',
+                    'activeMatch',
+                    'lastCompletedMatch',
                     'serverNowMs',
                 ],
             });
@@ -247,7 +170,6 @@
             })
             .listen('RoomUpdated', reloadRoom)
             .listen('MatchUpdated', reloadRoom)
-            .listen('WordyUpdated', reloadRoom)
             .listen(
                 'RoomMessageSent',
                 (event: { code?: string; message?: RoomMessageSummary }) => {
@@ -266,8 +188,9 @@
         return onlineIds.includes(playerId);
     }
 
-    function isSeatFinished(seatId: number): boolean {
-        return Boolean(pusoyDosState?.finished_seat_ids.includes(seatId));
+    function completedSeatName(seatId: number): string {
+        if (!lastCompletedMatch) return `Seat #${seatId}`;
+        return lastCompletedMatch.seats.find((s) => s.id === seatId)?.username ?? `Seat #${seatId}`;
     }
 
     async function copyText(value: string, kind: 'code' | 'url') {
@@ -343,7 +266,12 @@
         router.post(`/rooms/${room.code}/matches/${matchId}/abort`, {}, { preserveScroll: true });
     }
 
-    const activeMatch = $derived(room.activeMatch);
+    const completedWordy = $derived(
+        lastCompletedMatch?.game === 'wordy' &&
+            dismissedCompletedMatchId !== lastCompletedMatch.matchId
+            ? lastCompletedMatch
+            : null,
+    );
     const currentGameMeta = $derived(
         gameOptions.find((g) => g.id === selectedGame) ?? gameOptions[0],
     );
@@ -447,49 +375,39 @@
                             {/if}
                         </CardHeader>
                         <CardContent class="flex flex-col gap-4">
-                            {#if activeMatch.game === 'pusoy_dos' && pusoyDosState}
+                            {#if activeMatch.game === 'pusoy_dos'}
                                 <PusoyDosBoard
                                     roomCode={room.code}
                                     {activeMatch}
-                                    gameState={pusoyDosState}
-                                    myHand={myPusoyDosHand}
+                                    gameState={activeMatch.state}
+                                    myHand={activeMatch.myHand}
                                     {mySeatId}
                                     {myRole}
                                     {onlineIds}
                                 />
-                            {:else if activeMatch.game === 'tongits' && tongitsState}
+                            {:else if activeMatch.game === 'tongits'}
                                 <TongitsBoard
                                     roomCode={room.code}
                                     {activeMatch}
-                                    gameState={tongitsState}
-                                    myHand={myTongitsHand}
+                                    gameState={activeMatch.state}
+                                    myHand={activeMatch.myHand}
                                     {mySeatId}
                                     {myRole}
                                     {isHost}
                                     {onlineIds}
                                 />
-                            {:else if activeMatch.game === 'wordy' && wordyState}
+                            {:else if activeMatch.game === 'wordy'}
                                 <WordyBoard
                                     roomCode={room.code}
                                     matchId={activeMatch.id}
-                                    state={wordyState}
+                                    state={activeMatch.state}
                                     seats={activeMatch.seats}
                                     myPlayerId={authPlayer?.id ?? null}
                                     {mySeatId}
-                                    mySubmission={myWordySubmission}
+                                    mySubmission={activeMatch.mySubmission}
                                     isSpectator={myRole === 'spectator'}
                                     {serverNowMs}
                                 />
-                            {:else}
-                                <div class="bg-felt/10 border-felt/20 rounded-xl border border-dashed p-5 text-center">
-                                    <p class="text-sm font-medium">
-                                        Active {activeMatch.gameLabel} table ready
-                                    </p>
-                                    <p class="text-muted-foreground mt-1 text-xs">
-                                        Game engine mount slot · Match #{activeMatch.id} ·
-                                        {mySeatId ? `Your Seat #${mySeatId}` : 'Spectator view'}
-                                    </p>
-                                </div>
                             {/if}
 
                             <div class="flex flex-col gap-2">
@@ -515,7 +433,7 @@
                                                 {#if seat.isCurrentTurn}
                                                     <Badge variant="default">Turn</Badge>
                                                 {/if}
-                                                {#if isSeatFinished(seat.id)}
+                                                {#if seat.isFinished}
                                                     <Badge variant="secondary">Finished</Badge>
                                                 {/if}
                                                 {#if seat.status === 'forfeited'}
@@ -523,9 +441,9 @@
                                                 {/if}
                                             </div>
 
-                                            {#if isHost && seat.status === 'active' && !isSeatFinished(seat.id)}
+                                            {#if seat.canForfeit}
                                                 <div class="flex flex-wrap items-center gap-1.5">
-                                                    {#if activeMatch?.game !== 'wordy' && tongitsState?.phase !== 'hand_over'}
+                                                    {#if seat.canSkip}
                                                         <Button
                                                             variant="outline"
                                                             size="sm"
@@ -562,122 +480,57 @@
                         </CardContent>
                     </Card>
                 {:else}
-                    {#if lastCompletedTongits}
+                    {#if lastCompletedMatch?.game === 'tongits'}
                         <Card class="border-amber-500/40 bg-amber-500/5">
                             <CardHeader class="gap-1">
                                 <CardTitle class="flex items-center gap-2 font-serif text-xl">
                                     <Crown class="size-5 text-amber-500" aria-hidden="true" />
-                                    {#if lastCompletedTongits.winReason === 'tongits'}
-                                        Tongits! {lastCompletedTongits.winnerUsername ?? 'Winner'} won
-                                    {:else if lastCompletedTongits.winReason === 'fight_fold'}
-                                        Fight (All Folded) — {lastCompletedTongits.winnerUsername ?? 'Winner'} won
-                                    {:else if lastCompletedTongits.winReason === 'fight_showdown'}
-                                        Fight Showdown — {lastCompletedTongits.winnerUsername ?? 'Winner'} won
-                                    {:else if lastCompletedTongits.winReason === 'stock_out'}
-                                        Stock-out Showdown — {lastCompletedTongits.winnerUsername ?? 'Winner'} won
+                                    {#if lastCompletedMatch.winReason === 'tongits'}
+                                        Tongits! {lastCompletedMatch.winnerUsername ?? 'Winner'} won
+                                    {:else if lastCompletedMatch.winReason === 'fight_fold'}
+                                        Fight (All Folded) — {lastCompletedMatch.winnerUsername ?? 'Winner'} won
+                                    {:else if lastCompletedMatch.winReason === 'fight_showdown'}
+                                        Fight Showdown — {lastCompletedMatch.winnerUsername ?? 'Winner'} won
+                                    {:else if lastCompletedMatch.winReason === 'stock_out'}
+                                        Stock-out Showdown — {lastCompletedMatch.winnerUsername ?? 'Winner'} won
                                     {:else}
-                                        Tongits Match #{lastCompletedTongits.matchId} completed
+                                        Tongits Match #{lastCompletedMatch.matchId} completed
                                     {/if}
                                 </CardTitle>
                                 <CardDescription>
-                                    {lastCompletedTongits.turnCount} turn{lastCompletedTongits.turnCount === 1 ? '' : 's'}
-                                    {#if lastCompletedTongits.jackpotMode}
-                                        · Hit/Jackpot ({lastCompletedTongits.handNumber} hand{lastCompletedTongits.handNumber === 1 ? '' : 's'}, 2-win streak)
+                                    {lastCompletedMatch.turnCount} turn{lastCompletedMatch.turnCount === 1 ? '' : 's'}
+                                    {#if lastCompletedMatch.jackpotMode}
+                                        · Hit/Jackpot ({lastCompletedMatch.handNumber} hand{lastCompletedMatch.handNumber === 1 ? '' : 's'}, 2-win streak)
                                     {/if}
-                                    · {lastCompletedTongits.winnerUsername ?? 'Winner'} deals next Match
+                                    · {lastCompletedMatch.winnerUsername ?? 'Winner'} deals next Match
                                 </CardDescription>
                             </CardHeader>
                             <CardContent>
-                                <ol class="flex flex-col gap-2 text-sm">
-                                    {#each lastCompletedTongits.standings as entry (entry.seatId)}
-                                        <li class="flex flex-col gap-2 rounded-lg border bg-background/80 px-3 py-2.5">
-                                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                                <div class="flex flex-wrap items-center gap-2">
-                                                    <span class="font-mono text-xs font-semibold">#{entry.placement}</span>
-                                                    <span class="font-medium">{entry.username}</span>
-                                                    {#if entry.playerId === lastCompletedTongits.winnerPlayerId}
-                                                        <Badge class="h-5 bg-amber-500 px-1.5 text-[10px] text-zinc-950 hover:bg-amber-500">
-                                                            Next Dealer
-                                                        </Badge>
-                                                    {/if}
-                                                    {#if entry.outcome === 'tongits_win'}
-                                                        <Badge variant="default" class="h-5 px-1.5 text-[10px]">
-                                                            Tongits
-                                                        </Badge>
-                                                    {:else if entry.isBurned}
-                                                        <Badge variant="destructive" class="h-5 px-1.5 text-[10px]">
-                                                            Burned
-                                                        </Badge>
-                                                    {:else if entry.outcome === 'fold'}
-                                                        <Badge variant="secondary" class="h-5 px-1.5 text-[10px]">
-                                                            Folded
-                                                        </Badge>
-                                                    {:else if entry.outcome === 'forfeited'}
-                                                        <Badge variant="destructive" class="h-5 px-1.5 text-[10px]">
-                                                            Forfeited
-                                                        </Badge>
-                                                    {/if}
-                                                </div>
-                                                <span class="text-muted-foreground text-xs">
-                                                    {#if entry.revealed || lastCompletedTongits.winReason === 'tongits'}
-                                                        {entry.handCount} card{entry.handCount === 1 ? '' : 's'} · {entry.deadwood} deadwood
-                                                    {:else}
-                                                        {entry.handCount} card{entry.handCount === 1 ? '' : 's'} hidden
-                                                    {/if}
-                                                </span>
-                                            </div>
-
-                                            {#if entry.revealed && (entry.secretMelds.length > 0 || entry.deadwoodCards.length > 0)}
-                                                <div class="flex flex-wrap items-start gap-2">
-                                                    {#each entry.secretMelds as meld, mIdx (mIdx)}
-                                                        <div class="bg-muted/40 flex flex-col gap-1 rounded-md border p-1.5">
-                                                            <span class="text-muted-foreground text-[10px] font-semibold uppercase">
-                                                                Secret {meld.kind} (0)
-                                                            </span>
-                                                            <div class="flex flex-wrap gap-1">
-                                                                {#each meld.cards as card (cardKey(card))}
-                                                                    <PlayingCard {card} size="sm" />
-                                                                {/each}
-                                                            </div>
-                                                        </div>
-                                                    {/each}
-                                                    {#if entry.deadwoodCards.length > 0}
-                                                        <div class="flex flex-col gap-1 rounded-md border border-dashed p-1.5">
-                                                            <span class="text-muted-foreground text-[10px] font-semibold uppercase">
-                                                                Deadwood ({entry.deadwood})
-                                                            </span>
-                                                            <div class="flex flex-wrap gap-1">
-                                                                {#each entry.deadwoodCards as card (cardKey(card))}
-                                                                    <PlayingCard {card} size="sm" />
-                                                                {/each}
-                                                            </div>
-                                                        </div>
-                                                    {/if}
-                                                </div>
-                                            {/if}
-                                        </li>
-                                    {/each}
-                                </ol>
+                                <TongitsShowdown
+                                    standings={lastCompletedMatch.standings}
+                                    seats={lastCompletedMatch.seats}
+                                    winnerPlayerId={lastCompletedMatch.winnerPlayerId}
+                                    winReason={lastCompletedMatch.winReason}
+                                    variant="match"
+                                />
                             </CardContent>
                         </Card>
-                    {/if}
-
-                    {#if lastCompletedPusoyDos}
+                    {:else if lastCompletedMatch?.game === 'pusoy_dos'}
                         <Card class="border-amber-500/40 bg-amber-500/5">
                             <CardHeader class="gap-1">
                                 <CardTitle class="flex items-center gap-2 font-serif text-xl">
                                     <Crown class="size-5 text-amber-500" aria-hidden="true" />
                                     Last Pusoy Dos Match Standings
                                 </CardTitle>
-                                <CardDescription>Match #{lastCompletedPusoyDos.matchId} completed</CardDescription>
+                                <CardDescription>Match #{lastCompletedMatch.matchId} completed</CardDescription>
                             </CardHeader>
                             <CardContent>
                                 <ol class="flex flex-col gap-1.5 text-sm">
-                                    {#each lastCompletedPusoyDos.standings as entry (entry.seatId)}
+                                    {#each lastCompletedMatch.standings as entry (entry.seatId)}
                                         <li class="flex items-center justify-between gap-2 rounded-lg border bg-background/80 px-3 py-2">
                                             <div class="flex items-center gap-2">
                                                 <span class="font-mono text-xs font-semibold">#{entry.placement}</span>
-                                                <span class="font-medium">{entry.username}</span>
+                                                <span class="font-medium">{completedSeatName(entry.seatId)}</span>
                                                 {#if entry.outcome === 'win'}
                                                     <Badge class="h-5 bg-amber-500 px-1.5 text-[10px] text-zinc-950 hover:bg-amber-500">
                                                         Winner
@@ -699,19 +552,17 @@
                                 </ol>
                             </CardContent>
                         </Card>
-                    {/if}
-
-                    {#if completedWordyMatch && dismissedCompletedMatchId !== completedWordyMatch.id}
+                    {:else if completedWordy}
                         <WordyBoard
                             roomCode={room.code}
-                            matchId={completedWordyMatch.id}
-                            state={completedWordyMatch.state}
-                            seats={completedWordyMatch.seats}
+                            matchId={completedWordy.matchId}
+                            state={completedWordy.state}
+                            seats={completedWordy.seats}
                             myPlayerId={authPlayer?.id ?? null}
                             mySeatId={null}
                             mySubmission={null}
                             isSpectator={myRole === 'spectator'}
-                            onBackToRoom={() => (dismissedCompletedMatchId = completedWordyMatch.id)}
+                            onBackToRoom={() => (dismissedCompletedMatchId = completedWordy.matchId)}
                         />
                     {/if}
                     <Card>

@@ -3,6 +3,13 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeatSnapshot {
+    pub id: u64,
+    pub player_id: u64,
+    pub status: crate::models::SeatStatus,
+}
+
 /// Card suit ordered in Classic Filipino Pusoy Dos precedence (`Clubs < Spades < Hearts < Diamonds`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Suit {

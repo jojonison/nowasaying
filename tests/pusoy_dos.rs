@@ -3,7 +3,7 @@ use std::sync::Arc;
 use app::events::MatchUpdated;
 use app::games::cards::{Card, DeckShuffler, FixedDeckShuffler, standard_deck};
 use app::games::pusoy_dos::PusoyDosState;
-use app::models::{GameKind, GameMatch, MatchStatus, Player, PusoyDosHand, Room, Seat, SeatStatus};
+use app::models::{GameKind, GameMatch, MatchStatus, Player, PusoyDosHand, Room, Seat, SeatOutcome, SeatStatus};
 use laravel::broadcast;
 use laravel::testing::prelude::*;
 use serde_json::json;
@@ -143,15 +143,12 @@ async fn three_of_clubs_excluded_opening_lead_and_hidden_hands(app: Application)
         .assert_ok()
         .assert_inertia()
         .component("Rooms/Show")
-        .satisfies("myPusoyDosHand", |hand: serde_json::Value| hand.is_null())
-        .satisfies("pusoyDosState", |st: serde_json::Value| {
-            st.get("excluded_cards").and_then(|v| v.as_array()).map(|a| a.len()) == Some(13)
+        .equals("activeMatch.game", "pusoy_dos")
+        .satisfies("activeMatch.myHand", |hand: serde_json::Value| hand.is_null())
+        .satisfies("activeMatch.state", |st: serde_json::Value| {
+            st.get("excludedCards").and_then(|v| v.as_array()).map(|a| a.len()) == Some(13)
                 && st.get("hands").is_none()
                 && st.get("private").is_none()
-        })
-        .satisfies("room", |r: serde_json::Value| {
-            let st = &r["activeMatch"]["state"];
-            st.get("hands").is_none() && st.get("private").is_none()
         });
 
     // Opponent (players[0]) sees ONLY their own 13 cards, never seat1's 3S.
@@ -160,7 +157,7 @@ async fn three_of_clubs_excluded_opening_lead_and_hidden_hands(app: Application)
         .await
         .assert_ok()
         .assert_inertia()
-        .satisfies("myPusoyDosHand", |hand: Vec<Card>| {
+        .satisfies("activeMatch.myHand", |hand: Vec<Card>| {
             hand.len() == 13 && hand.contains(&card("4C")) && !hand.contains(&card("3S"))
         });
 
@@ -357,7 +354,8 @@ async fn host_skip_clears_trick_and_forfeit_completes_two_player_match(app: Appl
 
     let updated_seats = app.scope(async || completed.seats_in_order().await).await?;
     assert_eq!(updated_seats[0].placement, Some(1));
-    assert_eq!(updated_seats[0].outcome.as_deref(), Some("win"));
+    assert_eq!(updated_seats[0].outcome, Some(SeatOutcome::Win));
+    assert_eq!(updated_seats[0].cards_remaining, Some(12));
     assert_eq!(updated_seats[1].status, SeatStatus::Forfeited);
     assert_eq!(updated_seats[2].status, SeatStatus::Forfeited);
 
@@ -442,11 +440,14 @@ async fn full_match_completion_ranks_remaining_players_and_persists_five_card_ha
     let final_seats = app.scope(async || completed.seats_in_order().await).await?;
     // Seat 0: 0 cards (1st, win). Seat 2: 13 cards, highest 2H (2nd). Seat 1: 13 cards, highest 2D (3rd).
     assert_eq!(final_seats[0].placement, Some(1));
-    assert_eq!(final_seats[0].outcome.as_deref(), Some("win"));
+    assert_eq!(final_seats[0].outcome, Some(SeatOutcome::Win));
+    assert_eq!(final_seats[0].cards_remaining, Some(0));
     assert_eq!(final_seats[2].placement, Some(2));
-    assert_eq!(final_seats[2].outcome.as_deref(), Some("loss"));
+    assert_eq!(final_seats[2].outcome, Some(SeatOutcome::Loss));
+    assert_eq!(final_seats[2].cards_remaining, Some(13));
     assert_eq!(final_seats[1].placement, Some(3));
-    assert_eq!(final_seats[1].outcome.as_deref(), Some("loss"));
+    assert_eq!(final_seats[1].outcome, Some(SeatOutcome::Loss));
+    assert_eq!(final_seats[1].cards_remaining, Some(13));
     assert_eq!(final_seats[0].id, seats[0].id);
 
     // Played 5-card hands are persisted with rank_score ordered correctly!
@@ -472,12 +473,38 @@ async fn full_match_completion_ranks_remaining_players_and_persists_five_card_ha
         .assert_ok()
         .assert_inertia()
         .component("Rooms/Show")
-        .satisfies("room", |r: serde_json::Value| r["activeMatch"].is_null())
-        .satisfies("lastCompletedPusoyDos", |c: serde_json::Value| {
-            c["matchId"] == gm.id
+        .equals("activeMatch", serde_json::Value::Null)
+        .satisfies("lastCompletedMatch", |c: serde_json::Value| {
+            c["game"] == "pusoy_dos"
+                && c["matchId"] == gm.id
                 && c["winnerPlayerId"] == players[0].id
                 && c["standings"].as_array().map(|a| a.len()) == Some(3)
         });
+
+    // End-to-end stats integration check reading relational seats.cards_remaining!
+    app.get("/stats?tab=pusoy_dos")
+        .acting_as(&players[0])
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Stats/Index")
+        .equals("pusoyDos.summary.totalMatches", 1)
+        .equals("pusoyDos.summary.totalFiveCardHands", 2)
+        .equals("pusoyDos.summary.avgCardsRemainingOnLoss", 13.0)
+        .first("pusoyDos.topBestHands", |row| {
+            row.equals("category", "royal_flush")
+                .equals("playerId", players[0].id)
+                .etc()
+        });
+
+    app.get(format!("/players/{}", players[1].id))
+        .acting_as(&players[0])
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("pusoyDosHighlights.matchesPlayed", 1)
+        .equals("pusoyDosHighlights.wins", 0)
+        .equals("pusoyDosHighlights.avgCardsRemainingOnLoss", 13.0);
 
     Ok(())
 }
@@ -562,7 +589,7 @@ async fn host_toggles_all_four_rules_and_bombs_work_when_enabled(app: Applicatio
         .await
         .assert_ok()
         .assert_inertia()
-        .satisfies("pusoyDosState", |st: serde_json::Value| {
+        .satisfies("activeMatch.state", |st: serde_json::Value| {
             st["rules"]["flush_tiebreak"] == "suit_first"
                 && st["rules"]["straight_order"] == "ace_low"
                 && st["rules"]["bombs_enabled"] == true
@@ -714,11 +741,14 @@ async fn play_to_last_transfers_control_clockwise_and_completes_match(app: Appli
 
     let final_seats = app.scope(async || completed.seats_in_order().await).await?;
     assert_eq!(final_seats[0].placement, Some(1));
-    assert_eq!(final_seats[0].outcome.as_deref(), Some("win"));
+    assert_eq!(final_seats[0].outcome, Some(SeatOutcome::Win));
+    assert_eq!(final_seats[0].cards_remaining, Some(0));
     assert_eq!(final_seats[1].placement, Some(2));
-    assert_eq!(final_seats[1].outcome.as_deref(), Some("loss"));
+    assert_eq!(final_seats[1].outcome, Some(SeatOutcome::Loss));
+    assert_eq!(final_seats[1].cards_remaining, Some(0));
     assert_eq!(final_seats[2].placement, Some(3));
-    assert_eq!(final_seats[2].outcome.as_deref(), Some("loss"));
+    assert_eq!(final_seats[2].outcome, Some(SeatOutcome::Loss));
+    assert_eq!(final_seats[2].cards_remaining, Some(2));
 
     Ok(())
 }
@@ -790,7 +820,7 @@ async fn host_cannot_forfeit_or_skip_already_finished_seat_in_play_to_last(app: 
         .await?;
     assert_eq!(seat0_after.status, SeatStatus::Active);
     assert_eq!(seat0_after.placement, Some(1));
-    assert_eq!(seat0_after.outcome.as_deref(), Some("win"));
+    assert_eq!(seat0_after.outcome, Some(SeatOutcome::Win));
 
     // Seat 1 plays 4S to complete the match; Seat 0 remains placement 1 "win".
     app.post(format!("/rooms/{}/matches/{}/pusoy-dos/play", room.code, gm.id))
@@ -803,7 +833,7 @@ async fn host_cannot_forfeit_or_skip_already_finished_seat_in_play_to_last(app: 
         .scope(async || GameMatch::find_or_fail(gm.id).await?.seats_in_order().await)
         .await?;
     assert_eq!(final_seats[0].placement, Some(1));
-    assert_eq!(final_seats[0].outcome.as_deref(), Some("win"));
+    assert_eq!(final_seats[0].outcome, Some(SeatOutcome::Win));
 
     Ok(())
 }

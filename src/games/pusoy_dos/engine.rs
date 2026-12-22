@@ -4,29 +4,8 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::games::cards::{Card, Rank};
-use crate::models::{PusoyDosSettings, SeatStatus};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FlushTiebreak {
-    RankFirst,
-    SuitFirst,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StraightOrder {
-    AceHigh,
-    AceLow,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EndMode {
-    FirstOut,
-    PlayToLast,
-}
+use crate::games::cards::{Card, Rank, SeatSnapshot};
+use crate::models::{EndMode, FlushTiebreak, PusoyDosSettings, SeatOutcome, SeatStatus, StraightOrder};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PusoyDosRules {
@@ -49,23 +28,11 @@ impl Default for PusoyDosRules {
 
 impl From<&PusoyDosSettings> for PusoyDosRules {
     fn from(settings: &PusoyDosSettings) -> Self {
-        let flush_tiebreak = match settings.flush_tiebreak.as_str() {
-            "suit_first" => FlushTiebreak::SuitFirst,
-            _ => FlushTiebreak::RankFirst,
-        };
-        let straight_order = match settings.straight_order.as_str() {
-            "ace_low" => StraightOrder::AceLow,
-            _ => StraightOrder::AceHigh,
-        };
-        let end_mode = match settings.end_mode.as_str() {
-            "play_to_last" => EndMode::PlayToLast,
-            _ => EndMode::FirstOut,
-        };
         Self {
-            flush_tiebreak,
-            straight_order,
+            flush_tiebreak: settings.flush_tiebreak,
+            straight_order: settings.straight_order,
             bombs_enabled: settings.bombs_enabled,
-            end_mode,
+            end_mode: settings.end_mode,
         }
     }
 }
@@ -226,6 +193,7 @@ pub enum SeatAction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PusoyDosTrick {
     pub lead_seat_id: u64,
     pub last_seat_id: u64,
@@ -238,6 +206,7 @@ pub struct PusoyDosTrick {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PusoyDosActionEvent {
     pub seat_id: u64,
     pub action: String,
@@ -246,16 +215,18 @@ pub struct PusoyDosActionEvent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StandingEntry {
     pub seat_id: u64,
     pub player_id: u64,
     pub placement: i32,
-    pub outcome: String,
+    pub outcome: SeatOutcome,
     pub cards_remaining: usize,
     pub highest_card: Option<Card>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PusoyDosPublicState {
     pub phase: String,
     pub rules: PusoyDosRules,
@@ -283,11 +254,15 @@ pub struct PusoyDosState {
     pub private: PusoyDosPrivateState,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SeatSnapshot {
-    pub id: u64,
-    pub player_id: u64,
-    pub status: SeatStatus,
+impl PusoyDosState {
+    pub fn project_for(&self, viewer_seat_id: Option<u64>) -> (PusoyDosPublicState, Option<Vec<Card>>) {
+        let hand = viewer_seat_id.and_then(|sid| {
+            let mut cards = self.private.hands.get(&sid)?.clone();
+            sort_hand(&mut cards);
+            Some(cards)
+        });
+        (self.public.clone(), hand)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -560,7 +535,11 @@ pub fn apply_play(
         }
 
         let placement = state.public.finished_seat_ids.len() as i32;
-        let outcome_label = if placement == 1 { "win" } else { "loss" };
+        let outcome = if placement == 1 {
+            SeatOutcome::Win
+        } else {
+            SeatOutcome::Loss
+        };
         let player_id = seats
             .iter()
             .find(|s| s.id == acting_seat_id)
@@ -570,7 +549,7 @@ pub fn apply_play(
             seat_id: acting_seat_id,
             player_id,
             placement,
-            outcome: outcome_label.into(),
+            outcome,
             cards_remaining: 0,
             highest_card: None,
         });
@@ -872,17 +851,17 @@ pub fn compute_standings_with_finished(
         .map(|(idx, candidate)| {
             let placement = (idx + 1) as i32;
             let outcome = if candidate.finished_pos == Some(0) || (placement == 1 && !candidate.is_forfeited) {
-                "win"
+                SeatOutcome::Win
             } else if candidate.is_forfeited && candidate.finished_pos.is_none() {
-                "forfeited"
+                SeatOutcome::Forfeited
             } else {
-                "loss"
+                SeatOutcome::Loss
             };
             StandingEntry {
                 seat_id: candidate.seat.id,
                 player_id: candidate.seat.player_id,
                 placement,
-                outcome: outcome.into(),
+                outcome,
                 cards_remaining: candidate.remaining,
                 highest_card: candidate.highest,
             }

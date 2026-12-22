@@ -14,6 +14,7 @@ export type RoomStatus = 'open' | 'closed';
 export type RoomMembershipRole = 'seated' | 'spectator';
 export type MatchStatus = 'active' | 'completed' | 'aborted';
 export type SeatStatus = 'active' | 'forfeited';
+export type SeatOutcome = 'win' | 'loss' | 'forfeited' | 'tongits_win' | 'burned' | 'fold';
 
 export interface WordySettings {
     rack_size: number;
@@ -54,20 +55,11 @@ export interface SeatView {
     seatOrder: number;
     status: SeatStatus;
     placement: number | null;
-    outcome: string | null;
+    outcome: SeatOutcome | null;
     isCurrentTurn: boolean;
-}
-
-export interface ActiveMatchView {
-    id: number;
-    game: GameKind;
-    gameLabel: string;
-    status: MatchStatus;
-    currentSeatId: number | null;
-    winnerPlayerId: number | null;
-    startedAt: string;
-    seats: SeatView[];
-    state: Record<string, unknown>;
+    isFinished: boolean;
+    canSkip: boolean;
+    canForfeit: boolean;
 }
 
 export interface RoomMessageSummary {
@@ -88,7 +80,6 @@ export interface RoomView {
     selectedGameLabel: string;
     settings: RoomSettings;
     members: RoomMemberView[];
-    activeMatch: ActiveMatchView | null;
     minPlayers: number;
     maxPlayers: number;
 }
@@ -96,44 +87,44 @@ export interface RoomView {
 export type PusoyDosSeatAction = 'played' | 'passed' | 'skipped' | 'forfeited';
 
 export interface PusoyDosTrick {
-    lead_seat_id: number;
-    last_seat_id: number;
-    last_combo_label: string;
-    last_category: string;
-    last_cards: PlayingCardData[];
-    play_count: number;
-    consecutive_passes: number;
-    passed_seat_ids: number[];
+    leadSeatId: number;
+    lastSeatId: number;
+    lastComboLabel: string;
+    lastCategory: string;
+    lastCards: PlayingCardData[];
+    playCount: number;
+    consecutivePasses: number;
+    passedSeatIds: number[];
 }
 
 export interface PusoyDosActionEvent {
-    seat_id: number;
+    seatId: number;
     action: string;
     label: string;
     cards: PlayingCardData[];
 }
 
 export interface PusoyDosStandingEntry {
-    seat_id: number;
-    player_id: number;
+    seatId: number;
+    playerId: number;
     placement: number;
-    outcome: string;
-    cards_remaining: number;
-    highest_card: PlayingCardData | null;
+    outcome: SeatOutcome;
+    cardsRemaining: number;
+    highestCard: PlayingCardData | null;
 }
 
 export interface PusoyDosPublicState {
     phase: string;
     rules: PusoyDosSettings;
-    excluded_cards: PlayingCardData[];
-    opening_card: PlayingCardData;
-    must_include_card: PlayingCardData | null;
-    current_seat_id: number | null;
-    control_seat_id: number | null;
+    excludedCards: PlayingCardData[];
+    openingCard: PlayingCardData;
+    mustIncludeCard: PlayingCardData | null;
+    currentSeatId: number | null;
+    controlSeatId: number | null;
     trick: PusoyDosTrick | null;
-    seat_card_counts: Record<string, number>;
-    seat_last_actions: Record<string, PusoyDosSeatAction>;
-    finished_seat_ids: number[];
+    seatCardCounts: Record<string, number>;
+    seatLastActions: Record<string, PusoyDosSeatAction>;
+    finishedSeatIds: number[];
     events: PusoyDosActionEvent[];
     standings: PusoyDosStandingEntry[];
 }
@@ -168,7 +159,7 @@ export interface WordyStandingsEntry {
     score: number;
     placement: number;
     isForfeited: boolean;
-    outcome: string;
+    outcome: SeatOutcome;
 }
 
 export interface WordyPublicState {
@@ -206,91 +197,132 @@ export interface TongitsSecretMeld {
 }
 
 export interface TongitsFightState {
-    caller_seat_id: number;
-    caller_player_id: number;
+    callerSeatId: number;
+    callerPlayerId: number;
     responses: Record<string, TongitsFightResponse>;
-    response_order: number[];
+    responseOrder: number[];
 }
 
 export interface TongitsHandHistoryEntry {
-    hand_number: number;
-    winner_seat_id: number;
-    winner_player_id: number;
-    win_method: string;
-    win_reason: string | null;
-    turn_count: number;
-    burned_seat_ids: number[];
+    handNumber: number;
+    winnerSeatId: number;
+    winnerPlayerId: number;
+    winMethod: string;
+    winReason: string | null;
+    turnCount: number;
+    burnedSeatIds: number[];
 }
 
 export interface TongitsExposedMeld {
     id: string;
-    owner_seat_id: number;
+    ownerSeatId: number;
     kind: TongitsMeldKind;
     cards: PlayingCardData[];
 }
 
 export interface TongitsSeatPublic {
-    seat_id: number;
-    player_id: number;
+    seatId: number;
+    playerId: number;
     status: SeatStatus;
-    hand_count: number;
-    fight_blocked: boolean;
-    turns_taken: number;
-    exposed_meld_count: number;
-    is_dealer: boolean;
-    is_burned: boolean;
+    handCount: number;
+    fightBlocked: boolean;
+    turnsTaken: number;
+    exposedMeldCount: number;
+    isDealer: boolean;
+    isBurned: boolean;
 }
 
 export interface TongitsActionRecord {
-    seat_id: number;
+    seatId: number;
     action: string;
     label: string;
     cards: PlayingCardData[];
 }
 
 export interface TongitsStandingEntry {
-    seat_id: number;
-    player_id: number;
+    seatId: number;
+    playerId: number;
     placement: number;
-    outcome: string;
-    hand_count: number;
+    outcome: SeatOutcome;
+    handCount: number;
     deadwood: number;
-    is_burned: boolean;
-    secret_melds: TongitsSecretMeld[];
-    deadwood_cards: PlayingCardData[];
+    isBurned: boolean;
+    secretMelds: TongitsSecretMeld[];
+    deadwoodCards: PlayingCardData[];
     revealed: boolean;
-    fight_role: string | null;
+    fightRole: string | null;
 }
 
 export interface TongitsPublicState {
     phase: TongitsPhase;
-    dealer_seat_id: number;
-    current_seat_id: number | null;
-    turn_phase: TongitsTurnPhase;
-    stock_count: number;
-    discard_pile_top: PlayingCardData | null;
-    discard_pile_count: number;
-    discard_history: PlayingCardData[];
-    exposed_melds: TongitsExposedMeld[];
+    dealerSeatId: number;
+    currentSeatId: number | null;
+    turnPhase: TongitsTurnPhase;
+    stockCount: number;
+    discardPileTop: PlayingCardData | null;
+    discardPileCount: number;
+    discardHistory: PlayingCardData[];
+    exposedMelds: TongitsExposedMeld[];
     seats: TongitsSeatPublic[];
-    last_stock_drawer_seat_id: number | null;
-    last_action: TongitsActionRecord | null;
+    lastStockDrawerSeatId: number | null;
+    lastAction: TongitsActionRecord | null;
     events: TongitsActionRecord[];
-    winner_seat_id: number | null;
-    winner_player_id: number | null;
-    win_method: string | null;
-    win_reason: string | null;
-    turn_count: number;
-    jackpot_mode: boolean;
-    hand_number: number;
-    streak_player_id: number | null;
-    streak_seat_id: number | null;
-    streak_count: number;
-    hand_history: TongitsHandHistoryEntry[];
-    last_hand_burned_seat_ids: number[];
+    winnerSeatId: number | null;
+    winnerPlayerId: number | null;
+    winMethod: string | null;
+    winReason: string | null;
+    turnCount: number;
+    jackpotMode: boolean;
+    handNumber: number;
+    streakPlayerId: number | null;
+    streakSeatId: number | null;
+    streakCount: number;
+    handHistory: TongitsHandHistoryEntry[];
+    lastHandBurnedSeatIds: number[];
     fight: TongitsFightState | null;
     standings: TongitsStandingEntry[];
 }
+
+export interface ActiveMatchBase {
+    id: number;
+    gameLabel: string;
+    status: MatchStatus;
+    currentSeatId: number | null;
+    winnerPlayerId: number | null;
+    startedAt: string;
+    seats: SeatView[];
+}
+
+export type ActiveMatchProjection =
+    | (ActiveMatchBase & { game: 'wordy'; state: WordyPublicState; mySubmission: WordyMySubmission | null })
+    | (ActiveMatchBase & { game: 'pusoy_dos'; state: PusoyDosPublicState; myHand: PlayingCardData[] | null })
+    | (ActiveMatchBase & { game: 'tongits'; state: TongitsPublicState; myHand: PlayingCardData[] | null });
+
+export type CompletedMatchProjection =
+    | { game: 'wordy'; matchId: number; state: WordyPublicState; seats: SeatView[] }
+    | {
+          game: 'pusoy_dos';
+          matchId: number;
+          winnerPlayerId: number | null;
+          seats: SeatView[];
+          standings: PusoyDosStandingEntry[];
+          endedAt: string | null;
+      }
+    | {
+          game: 'tongits';
+          matchId: number;
+          winnerPlayerId: number | null;
+          winnerUsername: string | null;
+          winMethod: string | null;
+          winReason: string | null;
+          turnCount: number;
+          jackpotMode: boolean;
+          handNumber: number;
+          streakCount: number;
+          seats: SeatView[];
+          standings: TongitsStandingEntry[];
+          endedAt: string | null;
+      };
 
 export type StatsPeriod = 'all' | 'today';
 
@@ -298,7 +330,7 @@ export interface MatchPlayerSummary {
     playerId: number;
     username: string;
     placement: number | null;
-    outcome: string | null;
+    outcome: SeatOutcome | null;
     isWinner: boolean;
 }
 

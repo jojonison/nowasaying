@@ -568,31 +568,22 @@ pub async fn pusoy_dos_stats(period: StatsPeriod) -> laravel::Result<PusoyDosSta
 
     let summary_row: PusoyDosSummaryDbRow = db::query!(
         "WITH completed_matches AS (
-            SELECT m.id, m.state
+            SELECT m.id
             FROM matches m
             WHERE m.status = 'completed'
               AND m.game = 'pusoy_dos'
               AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
-        ),
-        loss_standings AS (
-            SELECT (entry->>'cards_remaining')::integer AS cards_remaining
-            FROM completed_matches cm
-            CROSS JOIN LATERAL jsonb_array_elements(
-                CASE
-                    WHEN jsonb_typeof(cm.state->'public'->'standings') = 'array'
-                    THEN cm.state->'public'->'standings'
-                    ELSE '[]'::jsonb
-                END
-            ) AS entry
-            WHERE entry->>'outcome' = 'loss'
-              AND jsonb_typeof(entry->'cards_remaining') = 'number'
         )
         SELECT
             (SELECT COUNT(*)::bigint FROM completed_matches) AS total_matches,
             (SELECT COUNT(*)::bigint
              FROM pusoy_dos_hands h
              INNER JOIN completed_matches cm ON cm.id = h.match_id) AS total_five_card_hands,
-            (SELECT COALESCE(AVG(cards_remaining), 0)::double precision FROM loss_standings) AS avg_cards_remaining_on_loss"
+            (SELECT COALESCE(AVG(s.cards_remaining), 0)::double precision
+             FROM seats s
+             INNER JOIN completed_matches cm ON cm.id = s.match_id
+             WHERE s.outcome = 'loss'
+               AND s.cards_remaining IS NOT NULL) AS avg_cards_remaining_on_loss"
     )
     .select_one_as()
     .await?
@@ -619,22 +610,16 @@ pub async fn pusoy_dos_stats(period: StatsPeriod) -> laravel::Result<PusoyDosSta
         ),
         player_losses AS (
             SELECT
-                (entry->>'player_id')::bigint AS player_id,
-                AVG((entry->>'cards_remaining')::integer)::double precision AS avg_cards_remaining_on_loss
-            FROM matches m
-            CROSS JOIN LATERAL jsonb_array_elements(
-                CASE
-                    WHEN jsonb_typeof(m.state->'public'->'standings') = 'array'
-                    THEN m.state->'public'->'standings'
-                    ELSE '[]'::jsonb
-                END
-            ) AS entry
+                s.player_id,
+                AVG(s.cards_remaining)::double precision AS avg_cards_remaining_on_loss
+            FROM seats s
+            INNER JOIN matches m ON m.id = s.match_id
             WHERE m.status = 'completed'
               AND m.game = 'pusoy_dos'
-              AND entry->>'outcome' = 'loss'
-              AND jsonb_typeof(entry->'cards_remaining') = 'number'
+              AND s.outcome = 'loss'
+              AND s.cards_remaining IS NOT NULL
               AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
-            GROUP BY (entry->>'player_id')::bigint
+            GROUP BY s.player_id
         )
         SELECT
             pm.player_id,
@@ -1067,20 +1052,14 @@ pub async fn player_profile_stats(player_id: u64, period: StatsPeriod) -> larave
     };
 
     let avg_loss_cards = db::query!(
-        "SELECT COALESCE(AVG((entry->>'cards_remaining')::integer), 0)::double precision
-        FROM matches m
-        CROSS JOIN LATERAL jsonb_array_elements(
-            CASE
-                WHEN jsonb_typeof(m.state->'public'->'standings') = 'array'
-                THEN m.state->'public'->'standings'
-                ELSE '[]'::jsonb
-            END
-        ) AS entry
+        "SELECT COALESCE(AVG(s.cards_remaining), 0)::double precision
+        FROM seats s
+        INNER JOIN matches m ON m.id = s.match_id
         WHERE m.status = 'completed'
           AND m.game = 'pusoy_dos'
-          AND (entry->>'player_id')::bigint = {pid}
-          AND entry->>'outcome' = 'loss'
-          AND jsonb_typeof(entry->'cards_remaining') = 'number'
+          AND s.player_id = {pid}
+          AND s.outcome = 'loss'
+          AND s.cards_remaining IS NOT NULL
           AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))"
     )
     .scalar::<f64>()
