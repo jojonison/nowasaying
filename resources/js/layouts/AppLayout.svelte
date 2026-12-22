@@ -1,6 +1,6 @@
 <script lang="ts">
     import { Link, page } from '@inertiajs/svelte';
-    import { LogOut, Spade, User, Volume2, VolumeX, Wifi } from '@lucide/svelte';
+    import { LogOut, Spade, Trophy, User, Volume2, VolumeX, Wifi } from '@lucide/svelte';
     import type { Snippet } from 'svelte';
     import { Button, buttonVariants } from '@/components/ui/button';
     import { Separator } from '@/components/ui/separator';
@@ -71,13 +71,21 @@
                 {/if}
 
                 {#if player}
-                    <div class="flex items-center gap-2">
-                        <span
-                            class="bg-secondary text-secondary-foreground inline-flex max-w-36 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium sm:max-w-48 sm:text-sm"
+                    <div class="flex items-center gap-1.5 sm:gap-2">
+                        <Link
+                            href="/stats"
+                            class={buttonVariants({ variant: 'ghost', size: 'sm' })}
+                        >
+                            <Trophy class="size-4" aria-hidden="true" />
+                            <span class="hidden sm:inline">Stats</span>
+                        </Link>
+                        <Link
+                            href={`/players/${player.id}`}
+                            class="bg-secondary text-secondary-foreground hover:bg-secondary/80 inline-flex max-w-36 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors sm:max-w-48 sm:text-sm"
                         >
                             <User class="size-3.5 shrink-0" aria-hidden="true" />
                             <span class="truncate">{player.username}</span>
-                        </span>
+                        </Link>
                         <Link
                             href="/logout"
                             method="post"
