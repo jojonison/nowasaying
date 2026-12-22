@@ -6,6 +6,12 @@
     import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
     import { Input } from '@/components/ui/input';
     import { playBuzzer, playCountdownTick } from '@/lib/audio';
+    import {
+        adjustedServerNowMs,
+        computeClockOffsetMs,
+        nextSyncRetryAfterMs,
+        shouldTriggerSync,
+    } from '@/lib/wordyTimer';
     import type {
         SeatView,
         WordyInvalidReason,
@@ -22,6 +28,7 @@
         mySeatId: number | null;
         mySubmission: WordyMySubmission | null;
         isSpectator: boolean;
+        serverNowMs?: number | null;
         onBackToRoom?: () => void;
     }
 
@@ -34,6 +41,7 @@
         mySeatId,
         mySubmission,
         isSpectator,
+        serverNowMs = null,
         onBackToRoom,
     }: Props = $props();
 
@@ -43,9 +51,11 @@
     let saveError = $state<string | null>(null);
     let readying = $state(false);
     let nowMs = $state(Date.now());
+    let clockOffsetMs = $state(0);
     let lastTickSecond = $state<number | null>(null);
     let lastRevealedRound = $state<number | null>(null);
-    let syncedRoundKey = $state<string | null>(null);
+    let syncInFlight = $state(false);
+    let syncRetryAfterMs = $state(0);
     let autoSubmittedRound = $state<number | null>(null);
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     let lastSeededRound = $state<number>(0);
@@ -58,11 +68,12 @@
     );
 
     const isReady = $derived(myPlayerId !== null && wordy.readyPlayerIds.includes(myPlayerId));
+    const effectiveNowMs = $derived(adjustedServerNowMs(nowMs, clockOffsetMs));
 
-    const remainingRoundMs = $derived(Math.max(0, wordy.roundEndsAtMs - nowMs));
+    const remainingRoundMs = $derived(Math.max(0, wordy.roundEndsAtMs - effectiveNowMs));
     const remainingRoundSec = $derived(Math.ceil(remainingRoundMs / 1000));
     const remainingNextMs = $derived(
-        wordy.nextRoundAtMs !== null ? Math.max(0, wordy.nextRoundAtMs - nowMs) : 0,
+        wordy.nextRoundAtMs !== null ? Math.max(0, wordy.nextRoundAtMs - effectiveNowMs) : 0,
     );
     const remainingNextSec = $derived(Math.ceil(remainingNextMs / 1000));
 
@@ -174,22 +185,38 @@
         }
     });
 
+    // Align local timer with host server clock whenever fresh props arrive.
+    $effect(() => {
+        if (typeof serverNowMs === 'number') {
+            clockOffsetMs = computeClockOffsetMs(serverNowMs, Date.now());
+        }
+    });
+
+    // Reset sync backoff when round or phase transitions.
+    $effect(() => {
+        void wordy.phase;
+        void wordy.roundNumber;
+        syncRetryAfterMs = 0;
+    });
+
     // Server-authoritative timer tick + Web Audio cues + auto-submit / sync triggers.
     $effect(() => {
         if (wordy.phase === 'completed') return;
 
         const interval = setInterval(() => {
-            nowMs = Date.now();
+            const clientNow = Date.now();
+            nowMs = clientNow;
+            const serverNow = adjustedServerNowMs(clientNow, clockOffsetMs);
 
             if (wordy.phase === 'playing') {
-                const sec = Math.ceil(Math.max(0, wordy.roundEndsAtMs - nowMs) / 1000);
+                const sec = Math.ceil(Math.max(0, wordy.roundEndsAtMs - serverNow) / 1000);
                 if (sec > 0 && sec <= 5 && sec !== lastTickSecond) {
                     lastTickSecond = sec;
                     playCountdownTick(sec <= 3);
                 }
 
                 if (
-                    nowMs >= wordy.roundEndsAtMs &&
+                    serverNow >= wordy.roundEndsAtMs &&
                     isActiveSeatedPlayer &&
                     !isLocked &&
                     autoSubmittedRound !== wordy.roundNumber
@@ -198,16 +225,30 @@
                     void sendSubmission(draft, false);
                 }
 
-                const key = `play:${wordy.roundNumber}`;
-                if (nowMs >= wordy.graceEndsAtMs + 150 && syncedRoundKey !== key) {
-                    syncedRoundKey = key;
-                    void triggerSync();
+                const targetMs = wordy.graceEndsAtMs + 150;
+                if (
+                    shouldTriggerSync({
+                        effectiveNowMs: serverNow,
+                        targetMs,
+                        clientNowMs: clientNow,
+                        retryAfterMs: syncRetryAfterMs,
+                        inFlight: syncInFlight,
+                    })
+                ) {
+                    void triggerSync(targetMs);
                 }
             } else if (wordy.phase === 'between_rounds' && wordy.nextRoundAtMs !== null) {
-                const key = `next:${wordy.roundNumber}`;
-                if (nowMs >= wordy.nextRoundAtMs + 100 && syncedRoundKey !== key) {
-                    syncedRoundKey = key;
-                    void triggerSync();
+                const targetMs = wordy.nextRoundAtMs + 100;
+                if (
+                    shouldTriggerSync({
+                        effectiveNowMs: serverNow,
+                        targetMs,
+                        clientNowMs: clientNow,
+                        retryAfterMs: syncRetryAfterMs,
+                        inFlight: syncInFlight,
+                    })
+                ) {
+                    void triggerSync(targetMs);
                 }
             }
         }, 120);
@@ -300,7 +341,9 @@
         }
     }
 
-    async function triggerSync() {
+    async function triggerSync(targetMs: number) {
+        if (syncInFlight) return;
+        syncInFlight = true;
         try {
             const res = await fetch(`/rooms/${roomCode}/matches/${matchId}/wordy/sync`, {
                 method: 'POST',
@@ -312,19 +355,50 @@
                 body: JSON.stringify({}),
             });
             if (res.ok) {
-                const data = (await res.json()) as { changed?: boolean };
-                if (data.changed) {
-                    reloadRoom();
+                const data = (await res.json()) as {
+                    changed?: boolean;
+                    serverNowMs?: number;
+                };
+                const receivedAtMs = Date.now();
+                if (typeof data.serverNowMs === 'number') {
+                    clockOffsetMs = computeClockOffsetMs(data.serverNowMs, receivedAtMs);
                 }
+                if (data.changed) {
+                    syncRetryAfterMs = 0;
+                    reloadRoom();
+                } else {
+                    const effectiveServerNow =
+                        typeof data.serverNowMs === 'number'
+                            ? data.serverNowMs
+                            : adjustedServerNowMs(receivedAtMs, clockOffsetMs);
+                    syncRetryAfterMs = nextSyncRetryAfterMs(
+                        receivedAtMs,
+                        targetMs,
+                        effectiveServerNow,
+                    );
+                }
+            } else {
+                syncRetryAfterMs = Date.now() + 400;
             }
         } catch {
-            // Transient LAN drop; next poll or reload will sync.
+            syncRetryAfterMs = Date.now() + 400;
+        } finally {
+            syncInFlight = false;
         }
     }
 
     function reloadRoom() {
         router.reload({
-            only: ['room', 'isHost', 'myRole', 'mySeatId', 'wordyState', 'myWordySubmission', 'completedWordyMatch'],
+            only: [
+                'room',
+                'isHost',
+                'myRole',
+                'mySeatId',
+                'wordyState',
+                'myWordySubmission',
+                'completedWordyMatch',
+                'serverNowMs',
+            ],
         });
     }
 </script>
@@ -408,7 +482,7 @@
                         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
                             <div class="flex items-center gap-2">
                                 {#if isLocked}
-                                    <span class="font-medium text-emerald-700">
+                                    <span class="font-medium text-emerald-700 dark:text-emerald-400">
                                         Waiting for other Players to finish...
                                     </span>
                                 {:else if extraLetters.length > 0}
@@ -416,7 +490,9 @@
                                         Not in Rack: {extraLetters.join(', ')}
                                     </span>
                                 {:else if draft.trim().length === 1}
-                                    <span class="text-amber-700">Needs at least 2 letters.</span>
+                                    <span class="text-amber-700 dark:text-amber-400">
+                                        Needs at least 2 letters.
+                                    </span>
                                 {:else}
                                     <span class="text-muted-foreground">
                                         Auto-saves as you type · Press Enter to lock in early.
@@ -445,13 +521,13 @@
                 {/if}
             </CardContent>
         </Card>
-    {:else if wordy.lastRound}
+    {:else if wordy.phase === 'completed' || wordy.lastRound}
         <Card
             class={wordy.phase === 'completed'
-                ? 'border-amber-500/40 bg-amber-50/40'
-                : wordy.lastRound.isTied
+                ? 'border-amber-500/40 bg-amber-50/40 dark:bg-amber-950/20'
+                : wordy.lastRound?.isTied
                   ? 'border-muted-foreground/30'
-                  : 'border-emerald-500/40 bg-emerald-50/30'}
+                  : 'border-emerald-500/40 bg-emerald-50/30 dark:bg-emerald-950/20'}
         >
             <CardHeader>
                 {#if wordy.phase === 'completed'}
@@ -464,7 +540,7 @@
                     <CardDescription>
                         Final standings recorded. Ready to play another round back in the Room.
                     </CardDescription>
-                {:else if wordy.lastRound.isTied}
+                {:else if wordy.lastRound?.isTied}
                     <CardTitle class="flex items-center gap-2 font-serif text-2xl">
                         Tied Round — No Point Awarded
                     </CardTitle>
@@ -473,7 +549,7 @@
                             ? 'No valid Submissions this round.'
                             : 'Multiple Players tied for the longest valid Submission.'}
                     </CardDescription>
-                {:else}
+                {:else if wordy.lastRound}
                     <CardTitle class="flex items-center gap-2 font-serif text-2xl">
                         <Sparkles class="size-5 text-emerald-600" aria-hidden="true" />
                         {wordy.lastRound.winnerPlayerId !== null
@@ -491,54 +567,56 @@
             </CardHeader>
 
             <CardContent class="flex flex-col gap-4">
-                <div class="flex flex-wrap gap-1.5" aria-label="Round Rack">
-                    {#each wordy.lastRound.rack as letter, i (i)}
-                        <span
-                            class="bg-muted inline-flex size-7 items-center justify-center rounded border font-mono text-xs font-semibold uppercase"
-                        >
-                            {letter}
-                        </span>
-                    {/each}
-                </div>
+                {#if wordy.lastRound}
+                    <div class="flex flex-wrap gap-1.5" aria-label="Round Rack">
+                        {#each wordy.lastRound.rack as letter, i (i)}
+                            <span
+                                class="bg-muted inline-flex size-7 items-center justify-center rounded border font-mono text-xs font-semibold uppercase"
+                            >
+                                {letter}
+                            </span>
+                        {/each}
+                    </div>
 
-                <ul class="flex flex-col gap-2">
-                    {#each wordy.lastRound.results as entry (entry.playerId)}
-                        <li
-                            class="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm {entry.isWinner
-                                ? 'border-emerald-500/50 bg-emerald-500/10'
-                                : 'bg-background'}"
-                        >
-                            <div class="flex items-center gap-2">
-                                <span class="font-medium">{usernameFor(entry.playerId)}</span>
-                                <span class="font-mono text-base font-semibold uppercase">
-                                    {entry.word || '—'}
-                                </span>
-                                {#if entry.isValid}
-                                    <span class="text-muted-foreground text-xs">({entry.length})</span>
-                                {/if}
-                            </div>
+                    <ul class="flex flex-col gap-2">
+                        {#each wordy.lastRound.results as entry (entry.playerId)}
+                            <li
+                                class="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm {entry.isWinner
+                                    ? 'border-emerald-500/50 bg-emerald-500/10'
+                                    : 'bg-background'}"
+                            >
+                                <div class="flex items-center gap-2">
+                                    <span class="font-medium">{usernameFor(entry.playerId)}</span>
+                                    <span class="font-mono text-base font-semibold uppercase">
+                                        {entry.word || '—'}
+                                    </span>
+                                    {#if entry.isValid}
+                                        <span class="text-muted-foreground text-xs">({entry.length})</span>
+                                    {/if}
+                                </div>
 
-                            <div class="flex items-center gap-2">
-                                {#if entry.isWinner}
-                                    <Badge variant="default" class="gap-1">
-                                        <Check class="size-3" aria-hidden="true" />
-                                        +1 Win
-                                    </Badge>
-                                {:else if entry.isValid}
-                                    <Badge variant="secondary" class="gap-1">
-                                        <Check class="size-3" aria-hidden="true" />
-                                        Valid
-                                    </Badge>
-                                {:else}
-                                    <Badge variant="destructive" class="gap-1">
-                                        <X class="size-3" aria-hidden="true" />
-                                        {invalidReasonLabel(entry.invalidReason)}
-                                    </Badge>
-                                {/if}
-                            </div>
-                        </li>
-                    {/each}
-                </ul>
+                                <div class="flex items-center gap-2">
+                                    {#if entry.isWinner}
+                                        <Badge variant="default" class="gap-1">
+                                            <Check class="size-3" aria-hidden="true" />
+                                            +1 Win
+                                        </Badge>
+                                    {:else if entry.isValid}
+                                        <Badge variant="secondary" class="gap-1">
+                                            <Check class="size-3" aria-hidden="true" />
+                                            Valid
+                                        </Badge>
+                                    {:else}
+                                        <Badge variant="destructive" class="gap-1">
+                                            <X class="size-3" aria-hidden="true" />
+                                            {invalidReasonLabel(entry.invalidReason)}
+                                        </Badge>
+                                    {/if}
+                                </div>
+                            </li>
+                        {/each}
+                    </ul>
+                {/if}
 
                 {#if wordy.phase === 'between_rounds' && isActiveSeatedPlayer}
                     <div class="flex flex-wrap items-center justify-between gap-3 pt-1">

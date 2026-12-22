@@ -8,14 +8,59 @@
     import AppLayout from '@/layouts/AppLayout.svelte';
     import type {
         AuthPlayer,
-        PlayerGameBreakdown,
-        PlayerOverallRecord,
-        PlayerPusoyDosHighlights,
-        PlayerTongitsHighlights,
-        PlayerWordyHighlights,
+        GameKind,
+        PusoyDosBestHandRow,
         RecentMatchView,
         StatsPeriod,
+        TongitsBestMeldRow,
     } from '@/types';
+
+    interface PlayerOverallRecord {
+        matchesPlayed: number;
+        wins: number;
+        losses: number;
+        winRate: number;
+    }
+
+    interface PlayerGameBreakdown {
+        game: GameKind;
+        gameLabel: string;
+        matchesPlayed: number;
+        wins: number;
+        winRate: number;
+    }
+
+    interface PlayerWordyHighlights {
+        matchesPlayed: number;
+        matchWins: number;
+        roundWins: number;
+        longestValidWord: string | null;
+        longestValidWordLength: number | null;
+        avgValidWordLength: number;
+        validSubmissions: number;
+        totalSubmissions: number;
+        validAccuracyPct: number;
+    }
+
+    interface PlayerPusoyDosHighlights {
+        matchesPlayed: number;
+        wins: number;
+        winRate: number;
+        avgCardsRemainingOnLoss: number;
+        bestHand: PusoyDosBestHandRow | null;
+    }
+
+    interface PlayerTongitsHighlights {
+        matchesPlayed: number;
+        wins: number;
+        winRate: number;
+        tongitsWins: number;
+        fightWins: number;
+        timesBurned: number;
+        longestWinStreak: number;
+        fastestTongitsTurns: number | null;
+        bestMeld: TongitsBestMeldRow | null;
+    }
 
     interface Props {
         period: StatsPeriod;
@@ -181,7 +226,9 @@
                         Personal Highlights
                     </CardTitle>
                     <CardDescription>
-                        Wordy performance ({period === 'all' ? 'All-Time' : 'Today UTC'}).
+                        Highlights across Wordy, Pusoy Dos, and Tongits ({period === 'all'
+                            ? 'All-Time'
+                            : 'Today UTC'}).
                     </CardDescription>
                 </CardHeader>
                 <CardContent class="flex flex-col gap-3 px-5">

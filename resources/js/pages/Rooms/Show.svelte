@@ -32,19 +32,70 @@
     import type { PlayingCardData } from '@/components/cards';
     import type {
         AuthProps,
-        CompletedPusoyDosView,
-        CompletedTongitsView,
-        CompletedWordyMatchView,
         GameKind,
         PusoyDosPublicState,
         RoomMembershipRole,
         RoomMessageSummary,
         RoomSettings,
         RoomView,
+        SeatView,
         TongitsPublicState,
+        TongitsSecretMeld,
         WordyMySubmission,
         WordyPublicState,
     } from '@/types';
+
+    interface CompletedStandingView {
+        seatId: number;
+        playerId: number;
+        username: string;
+        placement: number;
+        outcome: string;
+        cardsRemaining: number;
+        highestCard: PlayingCardData | null;
+    }
+
+    interface CompletedPusoyDosView {
+        matchId: number;
+        winnerPlayerId: number | null;
+        standings: CompletedStandingView[];
+        endedAt: string | null;
+    }
+
+    interface CompletedWordyMatchView {
+        id: number;
+        state: WordyPublicState;
+        seats: SeatView[];
+    }
+
+    interface CompletedTongitsStandingView {
+        seatId: number;
+        playerId: number;
+        username: string;
+        placement: number;
+        outcome: string;
+        handCount: number;
+        deadwood: number;
+        isBurned: boolean;
+        secretMelds: TongitsSecretMeld[];
+        deadwoodCards: PlayingCardData[];
+        revealed: boolean;
+        fightRole: string | null;
+    }
+
+    interface CompletedTongitsView {
+        matchId: number;
+        winnerPlayerId: number | null;
+        winnerUsername: string | null;
+        winMethod: string | null;
+        winReason: string | null;
+        turnCount: number;
+        jackpotMode: boolean;
+        handNumber: number;
+        streakCount: number;
+        standings: CompletedTongitsStandingView[];
+        endedAt: string | null;
+    }
 
     interface PresenceMember {
         id: number;
@@ -69,6 +120,7 @@
         wordyState?: WordyPublicState | null;
         myWordySubmission?: WordyMySubmission | null;
         completedWordyMatch?: CompletedWordyMatchView | null;
+        serverNowMs?: number | null;
     }
 
     let {
@@ -88,6 +140,7 @@
         wordyState = null,
         myWordySubmission = null,
         completedWordyMatch = null,
+        serverNowMs = null,
     }: Props = $props();
 
     let dismissedCompletedMatchId = $state<number | null>(null);
@@ -126,10 +179,10 @@
         chatMessages = [...chatMessages, incoming].sort((a, b) => a.id - b.id);
     }
 
-    const gameOptions: { id: GameKind; label: string; range: string }[] = [
-        { id: 'wordy', label: 'Wordy', range: '2–12 Players' },
-        { id: 'pusoy_dos', label: 'Pusoy Dos', range: '2–10 Players' },
-        { id: 'tongits', label: 'Tongits', range: '2–3 Players' },
+    const gameOptions: { id: GameKind; label: string; range: string; minPlayers: number }[] = [
+        { id: 'wordy', label: 'Wordy', range: '2–12 Players', minPlayers: 2 },
+        { id: 'pusoy_dos', label: 'Pusoy Dos', range: '2–10 Players', minPlayers: 2 },
+        { id: 'tongits', label: 'Tongits', range: '2–3 Players', minPlayers: 2 },
     ];
 
     $effect(() => {
@@ -174,6 +227,7 @@
                     'wordyState',
                     'myWordySubmission',
                     'completedWordyMatch',
+                    'serverNowMs',
                 ],
             });
         };
@@ -210,6 +264,10 @@
 
     function isOnline(playerId: number): boolean {
         return onlineIds.includes(playerId);
+    }
+
+    function isSeatFinished(seatId: number): boolean {
+        return Boolean(pusoyDosState?.finished_seat_ids.includes(seatId));
     }
 
     async function copyText(value: string, kind: 'code' | 'url') {
@@ -256,7 +314,14 @@
         launching = true;
         router.post(
             `/rooms/${room.code}/matches`,
-            {},
+            {
+                selected_game: selectedGame,
+                settings: {
+                    wordy: { ...settingsDraft.wordy },
+                    pusoy_dos: { ...settingsDraft.pusoy_dos },
+                    tongits: { ...settingsDraft.tongits },
+                },
+            },
             {
                 preserveScroll: true,
                 onFinish: () => {
@@ -279,10 +344,10 @@
     }
 
     const activeMatch = $derived(room.activeMatch);
-    const canLaunch = $derived(room.members.length >= room.minPlayers);
     const currentGameMeta = $derived(
         gameOptions.find((g) => g.id === selectedGame) ?? gameOptions[0],
     );
+    const canLaunch = $derived(room.members.length >= currentGameMeta.minPlayers);
 </script>
 
 <AppLayout title={`Room ${room.code}`}>
@@ -413,6 +478,7 @@
                                     {mySeatId}
                                     mySubmission={myWordySubmission}
                                     isSpectator={myRole === 'spectator'}
+                                    {serverNowMs}
                                 />
                             {:else}
                                 <div class="bg-felt/10 border-felt/20 rounded-xl border border-dashed p-5 text-center">
@@ -449,21 +515,26 @@
                                                 {#if seat.isCurrentTurn}
                                                     <Badge variant="default">Turn</Badge>
                                                 {/if}
+                                                {#if isSeatFinished(seat.id)}
+                                                    <Badge variant="secondary">Finished</Badge>
+                                                {/if}
                                                 {#if seat.status === 'forfeited'}
                                                     <Badge variant="destructive">Forfeited</Badge>
                                                 {/if}
                                             </div>
 
-                                            {#if isHost && seat.status === 'active'}
+                                            {#if isHost && seat.status === 'active' && !isSeatFinished(seat.id)}
                                                 <div class="flex flex-wrap items-center gap-1.5">
-                                                    <Button
-                                                        variant="outline"
-                                                        size="sm"
-                                                        onclick={() => skipSeat(seat.id)}
-                                                    >
-                                                        <SkipForward class="size-3.5" aria-hidden="true" />
-                                                        Skip
-                                                    </Button>
+                                                    {#if activeMatch?.game !== 'wordy' && tongitsState?.phase !== 'hand_over'}
+                                                        <Button
+                                                            variant="outline"
+                                                            size="sm"
+                                                            onclick={() => skipSeat(seat.id)}
+                                                        >
+                                                            <SkipForward class="size-3.5" aria-hidden="true" />
+                                                            Skip
+                                                        </Button>
+                                                    {/if}
                                                     <Button
                                                         variant="outline"
                                                         size="sm"
@@ -790,7 +861,7 @@
                                 </div>
                                 {#if !canLaunch}
                                     <p class="text-muted-foreground text-xs">
-                                        Waiting for at least {room.minPlayers} players to join before launching.
+                                        Waiting for at least {currentGameMeta.minPlayers} players to join before launching.
                                     </p>
                                 {/if}
                             {:else}

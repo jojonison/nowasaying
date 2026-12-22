@@ -33,6 +33,9 @@ pub async fn skip(
         if game_match.game == GameKind::PusoyDos {
             let state: PusoyDosState = serde_json::from_value(game_match.state.clone())
                 .map_err(|err| laravel::Error::msg(format!("Corrupt Pusoy Dos state: {err}")))?;
+            if state.public.finished_seat_ids.contains(&seat_id) {
+                laravel::abort!(422, "That seat has already finished the match.");
+            }
             let snapshots: Vec<SeatSnapshot> = seats
                 .iter()
                 .map(|s| SeatSnapshot {
@@ -56,15 +59,21 @@ pub async fn skip(
         } else if game_match.game == GameKind::Tongits {
             let state: TongitsState = serde_json::from_value(game_match.state.clone())
                 .map_err(|err| laravel::Error::msg(format!("Corrupt Tongits state: {err}")))?;
+            let prev_phase = state.public.phase;
+            if prev_phase == TongitsPhase::HandOver {
+                laravel::abort!(422, "Cannot skip turns between Tongits hands.");
+            }
             let next_state = apply_tongits_skip(state, seat_id);
             let next_seat_id = next_state.public.current_seat_id;
             let state_json = serde_json::to_value(&next_state)
                 .map_err(|err| laravel::Error::msg(format!("Failed to serialize Tongits state: {err}")))?;
 
-            if matches!(
-                next_state.public.phase,
-                TongitsPhase::HandOver | TongitsPhase::Completed
-            ) {
+            if !matches!(prev_phase, TongitsPhase::HandOver | TongitsPhase::Completed)
+                && matches!(
+                    next_state.public.phase,
+                    TongitsPhase::HandOver | TongitsPhase::Completed
+                )
+            {
                 tongits::persist_hand_records(game_match.id, &next_state).await?;
             }
 
@@ -97,6 +106,8 @@ pub async fn skip(
                     reason = "hand_over";
                 }
             }
+        } else if game_match.game == GameKind::Wordy {
+            laravel::abort!(422, "Wordy rounds are simultaneous and cannot skip turns.");
         } else if let Some(next_id) = next_active_seat_id(&seats, seat_idx) {
             update!(game_match {
                 current_seat_id: Some(next_id),
@@ -142,6 +153,17 @@ pub async fn forfeit(
             game_match.current_seat_id
         };
 
+        let pusoy_dos_state = if game_match.game == GameKind::PusoyDos {
+            let state: PusoyDosState = serde_json::from_value(game_match.state.clone())
+                .map_err(|err| laravel::Error::msg(format!("Corrupt Pusoy Dos state: {err}")))?;
+            if state.public.finished_seat_ids.contains(&seat_id) {
+                laravel::abort!(422, "That seat has already finished the match.");
+            }
+            Some(state)
+        } else {
+            None
+        };
+
         let mut seat = Seat::find_or_fail(seat_id).await?;
         update!(seat {
             status: SeatStatus::Forfeited,
@@ -149,9 +171,7 @@ pub async fn forfeit(
         })
         .await?;
 
-        if game_match.game == GameKind::PusoyDos {
-            let state: PusoyDosState = serde_json::from_value(game_match.state.clone())
-                .map_err(|err| laravel::Error::msg(format!("Corrupt Pusoy Dos state: {err}")))?;
+        if let Some(state) = pusoy_dos_state {
             let snapshots: Vec<SeatSnapshot> = seats
                 .iter()
                 .map(|s| SeatSnapshot {
@@ -246,14 +266,17 @@ pub async fn forfeit(
         } else if game_match.game == GameKind::Tongits {
             let state: TongitsState = serde_json::from_value(game_match.state.clone())
                 .map_err(|err| laravel::Error::msg(format!("Corrupt Tongits state: {err}")))?;
+            let prev_phase = state.public.phase;
             let next_state = apply_tongits_forfeit(state, seat_id);
             let state_json = serde_json::to_value(&next_state)
                 .map_err(|err| laravel::Error::msg(format!("Failed to serialize Tongits state: {err}")))?;
 
-            if matches!(
-                next_state.public.phase,
-                TongitsPhase::HandOver | TongitsPhase::Completed
-            ) {
+            if !matches!(prev_phase, TongitsPhase::HandOver | TongitsPhase::Completed)
+                && matches!(
+                    next_state.public.phase,
+                    TongitsPhase::HandOver | TongitsPhase::Completed
+                )
+            {
                 tongits::persist_hand_records(game_match.id, &next_state).await?;
             }
 

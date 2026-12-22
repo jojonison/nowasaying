@@ -632,3 +632,108 @@ fn unrevealed_standings_hide_deadwood_on_forfeit_win() {
         assert!(entry.deadwood_cards.is_empty());
     }
 }
+
+#[test]
+fn forfeit_during_hand_over_completes_two_player_jackpot_match_without_duplicating_hand_history() {
+    let seats = make_seats(2);
+    let s0 = [
+        "3C", "3S", "3H", "4C", "4S", "4H", "5C", "5S", "5H", "6C", "6S", "6H", "9D",
+    ];
+    let s1 = [
+        "7C", "7S", "7H", "8C", "8S", "8H", "10C", "10S", "10H", "JC", "QC", "KC",
+    ];
+    let deck = build_tongits_deck(&[&s0, &s1], &["KD"]);
+    let state = deal_tongits(&seats, seats[0].id, deck, true).expect("deal 2-player jackpot");
+
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["3C", "3S", "3H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["4C", "4S", "4H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["5C", "5S", "5H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["6C", "6S", "6H"])).unwrap();
+    let state = apply_discard(state, seats[0].id, c("9D")).unwrap();
+    assert_eq!(state.public.phase, TongitsPhase::HandOver);
+    assert_eq!(state.public.hand_history.len(), 1);
+
+    let done = apply_forfeit(state, seats[1].id);
+    assert_eq!(done.public.phase, TongitsPhase::Completed);
+    assert_eq!(done.public.winner_seat_id, Some(seats[0].id));
+    assert_eq!(done.public.winner_player_id, Some(seats[0].player_id));
+    assert_eq!(done.public.hand_history.len(), 1);
+    assert_eq!(done.public.standings.len(), 2);
+    assert_eq!(done.public.standings[0].seat_id, seats[0].id);
+    assert_eq!(done.public.standings[0].placement, 1);
+    assert_eq!(done.public.standings[0].outcome, "win");
+    assert_eq!(done.public.standings[1].seat_id, seats[1].id);
+    assert_eq!(done.public.standings[1].placement, 2);
+    assert_eq!(done.public.standings[1].outcome, "forfeited");
+}
+
+#[test]
+fn forfeit_during_hand_over_in_three_player_jackpot_excludes_forfeited_seat_from_next_hand() {
+    let seats = make_seats(3);
+    let s0 = [
+        "3C", "3S", "3H", "4C", "4S", "4H", "5C", "5S", "5H", "6C", "6S", "6H", "9D",
+    ];
+    let s1 = [
+        "7C", "7S", "7H", "8C", "8S", "8H", "10C", "10S", "10H", "JC", "QC", "KC",
+    ];
+    let s2 = ["AC", "AS", "AH", "2C", "2S", "2H", "3D", "4D", "5D", "6D", "7D", "8D"];
+    let deck = build_tongits_deck(&[&s0, &s1, &s2], &["KD"]);
+    let state = deal_tongits(&seats, seats[0].id, deck, true).expect("deal 3-player jackpot");
+
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["3C", "3S", "3H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["4C", "4S", "4H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["5C", "5S", "5H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["6C", "6S", "6H"])).unwrap();
+    let state = apply_discard(state, seats[0].id, c("9D")).unwrap();
+    assert_eq!(state.public.phase, TongitsPhase::HandOver);
+
+    let after_forfeit = apply_forfeit(state, seats[2].id);
+    assert_eq!(after_forfeit.public.phase, TongitsPhase::HandOver);
+    assert_eq!(
+        after_forfeit
+            .public
+            .seats
+            .iter()
+            .find(|s| s.seat_id == seats[2].id)
+            .unwrap()
+            .status,
+        SeatStatus::Forfeited
+    );
+
+    let next = deal_next_hand(after_forfeit, standard_deck()).expect("deal next hand");
+    assert_eq!(next.public.seats.len(), 2);
+    assert_eq!(next.private.hands.len(), 2);
+    assert!(!next.private.hands.contains_key(&seats[2].id.to_string()));
+}
+
+#[test]
+fn opponent_sapaw_extends_table_meld_without_changing_owner_cards() {
+    let seats = make_seats(2);
+    let s0 = [
+        "3C", "3S", "3H", "4C", "5C", "6C", "7C", "8C", "9C", "10C", "JC", "QC", "KC",
+    ];
+    let s1 = ["3D", "4D", "5D", "6D", "7D", "8D", "9D", "10D", "JD", "QD", "KD", "AD"];
+    let deck = build_tongits_deck(&[&s0, &s1], &["2D"]);
+    let state = deal_tongits(&seats, seats[0].id, deck, false).expect("deal");
+
+    // Seat 0 exposes 3-of-a-kind 3s and discards KC.
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["3C", "3S", "3H"])).unwrap();
+    let meld_id = state.public.exposed_melds[0].id.clone();
+    let state = apply_discard(state, seats[0].id, c("KC")).unwrap();
+
+    // Seat 1 draws and Sapaws 3D onto Seat 0's meld.
+    let state = apply_draw_stock(state, seats[1].id).unwrap();
+    let state = apply_sapaw(state, seats[1].id, &meld_id, &cards(&["3D"])).unwrap();
+
+    let meld = &state.public.exposed_melds[0];
+    assert_eq!(meld.cards.len(), 4);
+    assert_eq!(meld.owner_cards().len(), 3);
+    assert!(!meld.owner_cards().contains(&c("3D")));
+
+    // Self-Sapaw onto own meld DOES grow owner_cards.
+    let state = apply_expose_meld(state, seats[1].id, &cards(&["4D", "5D", "6D"])).unwrap();
+    let s1_meld_id = state.public.exposed_melds[1].id.clone();
+    let state = apply_sapaw(state, seats[1].id, &s1_meld_id, &cards(&["7D"])).unwrap();
+    assert_eq!(state.public.exposed_melds[1].cards.len(), 4);
+    assert_eq!(state.public.exposed_melds[1].owner_cards().len(), 4);
+}

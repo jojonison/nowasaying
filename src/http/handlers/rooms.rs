@@ -1,6 +1,6 @@
 use laravel::auth::Authenticated;
 use laravel::db;
-use laravel::inertia::{self, Page, props};
+use laravel::inertia::{self, props};
 use laravel::model::create;
 use laravel::prelude::*;
 use serde::Serialize;
@@ -10,7 +10,7 @@ use crate::games::cards::Card;
 use crate::games::pusoy_dos::{PusoyDosPublicState, sort_hand};
 use crate::games::tongits::{SecretMeld, TongitsPublicState, sort_tongits_hand};
 use crate::games::wordy::{RackGenerator, Wordlist, WordyMySubmission, WordyPublicState};
-use crate::http::handlers::wordy;
+use crate::http::handlers::{welcome, wordy};
 use crate::models::{
     GameKind, GameMatch, MatchStatus, Player, PlayerSummary, RECENT_ROOM_MESSAGES_LIMIT, Room, RoomMembership,
     RoomMembershipRole, RoomMessage, RoomSettings, RoomStatus, Seat, SeatStatus,
@@ -141,7 +141,8 @@ pub struct RoomView {
 
 pub async fn open_room_directory() -> laravel::Result<Vec<RoomDirectoryEntry>> {
     let rooms = Room::query()
-        .with((Room::host, Room::memberships))
+        .with(Room::host)
+        .with_count(Room::memberships)
         .filter(Room::status.eq(RoomStatus::Open))
         .order_by(Room::updated_at.desc())
         .get()
@@ -161,7 +162,7 @@ pub async fn open_room_directory() -> laravel::Result<Vec<RoomDirectoryEntry>> {
     let mut entries = Vec::with_capacity(rooms.len());
     for room in rooms {
         let host_username = room.host.username.clone();
-        let player_count = room.memberships.len();
+        let player_count = room.memberships.count() as usize;
         let active_match = active_by_room.get(&room.id);
         entries.push(RoomDirectoryEntry {
             id: room.id,
@@ -221,7 +222,7 @@ pub async fn show(
     wordlist: Inject<dyn Wordlist>,
     rack_generator: Inject<dyn RackGenerator>,
     request: Request,
-) -> laravel::Result<Page> {
+) -> laravel::Result<Response> {
     let code = Room::normalize_code(&raw_code);
     let Some(room) = Room::query()
         .with(Room::host)
@@ -231,6 +232,25 @@ pub async fn show(
     else {
         laravel::abort!(404, "Room not found or closed.");
     };
+
+    if room.membership_for(player.id).await?.is_none() {
+        if request.header("x-inertia-partial-data").is_some() {
+            return Ok(redirect!(welcome::show).into_response());
+        }
+        if let Some(active) = room.active_match().await? {
+            let was_forfeited = Seat::query()
+                .filter(
+                    Seat::match_id.eq(active.id)
+                        & Seat::player_id.eq(player.id)
+                        & Seat::status.eq(SeatStatus::Forfeited),
+                )
+                .exists()
+                .await?;
+            if was_forfeited {
+                return Ok(redirect!(welcome::show).into_response());
+            }
+        }
+    }
 
     let (membership, maybe_active_match) = ensure_membership(&room, player.id).await?;
     let active_match =
@@ -353,8 +373,10 @@ pub async fn show(
             wordyState => wordy_state,
             myWordySubmission => my_wordy_submission,
             completedWordyMatch => completed_wordy_match,
+            serverNowMs => laravel::now().timestamp().as_millisecond(),
         },
-    ))
+    )
+    .into_response())
 }
 
 #[derive(Clone, Debug, Serialize)]

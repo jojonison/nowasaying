@@ -10,7 +10,7 @@ use crate::games::cards::{DeckShuffler, standard_deck};
 use crate::games::pusoy_dos::{PusoyDosRules, deal_game};
 use crate::games::tongits::{SeatSnapshot as TongitsSeatSnapshot, deal_tongits, select_tongits_players};
 use crate::games::wordy::RackGenerator;
-use crate::http::handlers::{rooms, wordy};
+use crate::http::handlers::{room_settings, rooms, wordy};
 use crate::models::{
     GameKind, GameMatch, MatchStatus, Player, Room, RoomMembership, RoomMembershipRole, RoomPolicy, Seat, SeatStatus,
 };
@@ -20,8 +20,9 @@ pub async fn store(
     player: Authenticated<Player>,
     shuffler: Inject<dyn DeckShuffler>,
     rack_generator: Inject<dyn RackGenerator>,
+    Valid(form): Valid<room_settings::UpdateRoomSettings>,
 ) -> laravel::Result<Redirect> {
-    let Some(room) = Room::find_open_by_code(&raw_code).await? else {
+    let Some(mut room) = Room::find_open_by_code(&raw_code).await? else {
         laravel::abort!(404, "Room not found or closed.");
     };
 
@@ -29,6 +30,15 @@ pub async fn store(
 
     if room.active_match().await?.is_some() {
         invalid!("match" => "A match is already active in this room.");
+    }
+
+    if form.selected_game.present().is_some() || form.settings.present().is_some() {
+        let (selected_game, settings) = room_settings::apply_settings_update(&room, &form);
+        update!(room {
+            selected_game,
+            settings
+        })
+        .await?;
     }
 
     let memberships = RoomMembership::query()

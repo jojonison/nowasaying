@@ -1055,3 +1055,202 @@ async fn forfeit_win_hides_deadwood_and_aborted_match_does_not_affect_rotation(
 
     Ok(())
 }
+
+async fn setup_two_player_jackpot_hand_over(
+    app: &Application,
+) -> laravel::Result<(Room, Vec<Player>, GameMatch, Vec<Seat>)> {
+    let (room, players) = setup_tongits_room(app, 2).await?;
+    app.patch(format!("/rooms/{}/settings", room.code))
+        .acting_as(&players[0])
+        .json(json!({
+            "selected_game": "tongits",
+            "settings": { "tongits": { "jackpot_mode": true } }
+        }))
+        .await
+        .assert_redirect();
+
+    let win_hand = [
+        "3C", "3S", "3H", "4C", "4S", "4H", "5C", "5S", "5H", "6C", "6S", "6H", "9D",
+    ];
+    let lose_hand = [
+        "7C", "7S", "7H", "8C", "8S", "8H", "10C", "10S", "10H", "JC", "QC", "KC",
+    ];
+    let deck = build_tongits_deck(&[&win_hand, &lose_hand], &["KD"]);
+    app.swap_as(Arc::new(FixedDeckShuffler::new(deck)) as Arc<dyn DeckShuffler>);
+
+    app.post(format!("/rooms/{}/matches", room.code))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+    let (gm, seats) = active_match_and_seats(app, room.id).await?;
+    let base = format!("/rooms/{}/matches/{}/tongits", room.code, gm.id);
+
+    for meld in [
+        &["3C", "3S", "3H"][..],
+        &["4C", "4S", "4H"][..],
+        &["5C", "5S", "5H"][..],
+        &["6C", "6S", "6H"][..],
+    ] {
+        app.post(format!("{base}/meld"))
+            .acting_as(&players[0])
+            .json(json!({ "cards": cards_array(meld) }))
+            .await
+            .assert_redirect();
+    }
+    app.post(format!("{base}/discard"))
+        .acting_as(&players[0])
+        .json(json!({ "card": card_obj("9D") }))
+        .await
+        .assert_redirect();
+
+    let (gm_after, _) = active_match_and_seats(app, room.id).await?;
+    let st: TongitsState = serde_json::from_value(gm_after.state.clone()).expect("hand_over state");
+    assert_eq!(st.public.phase, TongitsPhase::HandOver);
+    Ok((room, players, gm_after, seats))
+}
+
+#[laravel::test]
+async fn host_skip_during_hand_over_does_not_duplicate_tongits_stats_records(app: Application) -> laravel::Result<()> {
+    let (room, players, gm, seats) = setup_two_player_jackpot_hand_over(&app).await?;
+    let (before_results, before_melds) = app
+        .scope(async || {
+            let r = TongitsHandResult::query()
+                .filter(TongitsHandResult::match_id.eq(gm.id))
+                .get()
+                .await?;
+            let m = TongitsMeld::query()
+                .filter(TongitsMeld::match_id.eq(gm.id))
+                .get()
+                .await?;
+            Ok::<_, laravel::Error>((r.len(), m.len()))
+        })
+        .await?;
+    assert_eq!(before_results, 2);
+    assert_eq!(before_melds, 4);
+
+    app.post(format!("/rooms/{}/seats/{}/skip", room.code, seats[1].id))
+        .acting_as(&players[0])
+        .await
+        .assert_status(422);
+
+    let (after_results, after_melds) = app
+        .scope(async || {
+            let r = TongitsHandResult::query()
+                .filter(TongitsHandResult::match_id.eq(gm.id))
+                .get()
+                .await?;
+            let m = TongitsMeld::query()
+                .filter(TongitsMeld::match_id.eq(gm.id))
+                .get()
+                .await?;
+            Ok::<_, laravel::Error>((r.len(), m.len()))
+        })
+        .await?;
+    assert_eq!(after_results, before_results);
+    assert_eq!(after_melds, before_melds);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn opponent_sapaw_does_not_credit_four_of_a_kind_to_original_meld_owner_in_stats(
+    app: Application,
+) -> laravel::Result<()> {
+    let (room, players) = setup_tongits_room(&app, 2).await?;
+
+    let s0 = [
+        "3C", "3S", "3H", "4C", "5C", "6C", "7C", "8C", "9C", "10C", "JC", "QC", "KC",
+    ];
+    let s1 = ["3D", "4D", "5D", "6D", "7D", "8D", "9D", "10D", "JD", "QD", "KD", "AD"];
+    let deck = build_tongits_deck(&[&s0, &s1], &["2D"]);
+    app.swap_as(Arc::new(FixedDeckShuffler::new(deck)) as Arc<dyn DeckShuffler>);
+
+    app.post(format!("/rooms/{}/matches", room.code))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+    let (gm, seats) = active_match_and_seats(&app, room.id).await?;
+    let base = format!("/rooms/{}/matches/{}/tongits", room.code, gm.id);
+
+    // P0 exposes 3-of-a-kind 3s and discards KC.
+    app.post(format!("{base}/meld"))
+        .acting_as(&players[0])
+        .json(json!({ "cards": cards_array(&["3C", "3S", "3H"]) }))
+        .await
+        .assert_redirect();
+    let (gm_mid, _) = active_match_and_seats(&app, room.id).await?;
+    let st_mid: TongitsState = serde_json::from_value(gm_mid.state).expect("mid state");
+    let meld_id = st_mid.public.exposed_melds[0].id.clone();
+
+    app.post(format!("{base}/discard"))
+        .acting_as(&players[0])
+        .json(json!({ "card": card_obj("KC") }))
+        .await
+        .assert_redirect();
+
+    // P1 draws and Sapaws 3D onto P0's 3-of-a-kind, making it 4 cards on the table.
+    app.post(format!("{base}/draw-stock"))
+        .acting_as(&players[1])
+        .await
+        .assert_redirect();
+    app.post(format!("{base}/sapaw"))
+        .acting_as(&players[1])
+        .json(json!({ "meld_id": meld_id, "cards": cards_array(&["3D"]) }))
+        .await
+        .assert_redirect();
+
+    // Finish hand by forfeiting P1.
+    app.post(format!("/rooms/{}/seats/{}/forfeit", room.code, seats[1].id))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+
+    let melds = app
+        .scope(async || TongitsMeld::query().filter(TongitsMeld::match_id.eq(gm.id)).get().await)
+        .await?;
+    assert_eq!(melds.len(), 1);
+    assert_eq!(melds[0].size, 3);
+    assert_eq!(melds[0].player_id, players[0].id);
+
+    app.get("/stats?tab=tongits")
+        .acting_as(&players[0])
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("tongits.bestSets", 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn host_forfeit_during_hand_over_completes_two_player_jackpot_without_duplicating_stats_or_deadlocking(
+    app: Application,
+) -> laravel::Result<()> {
+    let (room, players, gm, seats) = setup_two_player_jackpot_hand_over(&app).await?;
+
+    app.post(format!("/rooms/{}/seats/{}/forfeit", room.code, seats[1].id))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+
+    let (done, results, melds) = app
+        .scope(async || {
+            let done = GameMatch::find_or_fail(gm.id).await?;
+            let r = TongitsHandResult::query()
+                .filter(TongitsHandResult::match_id.eq(gm.id))
+                .get()
+                .await?;
+            let m = TongitsMeld::query()
+                .filter(TongitsMeld::match_id.eq(gm.id))
+                .get()
+                .await?;
+            Ok::<_, laravel::Error>((done, r, m))
+        })
+        .await?;
+    assert_eq!(done.status, MatchStatus::Completed);
+    assert_eq!(done.winner_player_id, Some(players[0].id));
+    assert_eq!(results.len(), 2);
+    assert_eq!(melds.len(), 4);
+
+    Ok(())
+}

@@ -72,11 +72,11 @@ async fn creating_a_room_assigns_short_code_seats_host_and_renders_qr_svg(app: A
 
 #[laravel::test]
 async fn home_directory_lists_open_rooms_and_hides_closed_rooms(app: Application) -> laravel::Result<()> {
-    let (host, viewer) = app
+    let (host, player_b) = app
         .scope(async || {
             let host = Player::factory().create().await?;
-            let viewer = Player::factory().create().await?;
-            Ok::<_, laravel::Error>((host, viewer))
+            let player_b = Player::factory().create().await?;
+            Ok::<_, laravel::Error>((host, player_b))
         })
         .await?;
 
@@ -100,7 +100,7 @@ async fn home_directory_lists_open_rooms_and_hides_closed_rooms(app: Application
     .await?;
 
     app.get("/")
-        .acting_as(&viewer)
+        .acting_as(&player_b)
         .await
         .assert_ok()
         .assert_inertia()
@@ -477,27 +477,40 @@ async fn host_can_force_skip_forfeit_seat_and_abort_active_match(app: Applicatio
         app.get(format!("/rooms/{code}")).acting_as(player).await.assert_ok();
     }
 
+    app.patch(format!("/rooms/{code}/settings"))
+        .acting_as(&host)
+        .json(serde_json::json!({ "selected_game": "pusoy_dos" }))
+        .await
+        .assert_redirect();
+
     app.post(format!("/rooms/{code}/matches"))
         .acting_as(&host)
         .await
         .assert_redirect();
 
-    let (match_id, seats) = app
+    let (match_id, seats, initial_turn_seat_id) = app
         .scope(async || {
             let room = Room::query().filter(Room::code.eq(&code)).first_or_fail().await?;
             let m = room.active_match().await?.expect("active match");
             let seats = m.seats_in_order().await?;
-            Ok::<_, laravel::Error>((m.id, seats))
+            let current = m.current_seat_id.expect("current turn seat");
+            Ok::<_, laravel::Error>((m.id, seats, current))
         })
         .await?;
     assert_eq!(seats.len(), 3);
+    let initial_idx = seats
+        .iter()
+        .position(|s| s.id == initial_turn_seat_id)
+        .expect("initial turn seat index");
+    let second_seat = &seats[(initial_idx + 1) % seats.len()];
+    let third_seat = &seats[(initial_idx + 2) % seats.len()];
 
-    app.post(format!("/rooms/{code}/seats/{}/skip", seats[0].id))
+    app.post(format!("/rooms/{code}/seats/{}/skip", seats[initial_idx].id))
         .acting_as(&p2)
         .await
         .assert_forbidden();
 
-    app.post(format!("/rooms/{code}/seats/{}/forfeit", seats[1].id))
+    app.post(format!("/rooms/{code}/seats/{}/forfeit", second_seat.id))
         .acting_as(&p2)
         .await
         .assert_forbidden();
@@ -507,19 +520,19 @@ async fn host_can_force_skip_forfeit_seat_and_abort_active_match(app: Applicatio
         .await
         .assert_forbidden();
 
-    app.post(format!("/rooms/{code}/seats/{}/skip", seats[0].id))
+    app.post(format!("/rooms/{code}/seats/{}/skip", seats[initial_idx].id))
         .acting_as(&host)
         .await
         .assert_redirect();
 
     let after_skip = app.scope(async || GameMatch::find_or_fail(match_id).await).await?;
-    assert_eq!(after_skip.current_seat_id, Some(seats[1].id));
+    assert_eq!(after_skip.current_seat_id, Some(second_seat.id));
 
     broadcasts.assert_broadcasted_where::<MatchUpdated>(|event| {
         event.channels == [format!("presence-rooms.{code}")] && event.payload["reason"] == "seat_skipped"
     });
 
-    app.post(format!("/rooms/{code}/seats/{}/forfeit", seats[1].id))
+    app.post(format!("/rooms/{code}/seats/{}/forfeit", second_seat.id))
         .acting_as(&host)
         .await
         .assert_redirect();
@@ -527,13 +540,13 @@ async fn host_can_force_skip_forfeit_seat_and_abort_active_match(app: Applicatio
     let (after_forfeit, forfeited_seat) = app
         .scope(async || {
             let m = GameMatch::find_or_fail(match_id).await?;
-            let s = app::models::Seat::find_or_fail(seats[1].id).await?;
+            let s = app::models::Seat::find_or_fail(second_seat.id).await?;
             Ok::<_, laravel::Error>((m, s))
         })
         .await?;
     assert_eq!(forfeited_seat.status, SeatStatus::Forfeited);
     assert_eq!(forfeited_seat.outcome.as_deref(), Some("forfeited"));
-    assert_eq!(after_forfeit.current_seat_id, Some(seats[2].id));
+    assert_eq!(after_forfeit.current_seat_id, Some(third_seat.id));
 
     broadcasts.assert_broadcasted_where::<MatchUpdated>(|event| {
         event.channels == [format!("presence-rooms.{code}")] && event.payload["reason"] == "seat_forfeited"
@@ -609,6 +622,180 @@ async fn seated_player_leaving_mid_match_and_rejoining_restores_seated_role(app:
         .assert_inertia()
         .equals("myRole", "seated")
         .satisfies("mySeatId", |id: Option<u64>| id.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn kicked_player_reloading_room_during_active_match_is_redirected_home_and_not_readded(
+    app: Application,
+) -> laravel::Result<()> {
+    let (host, p2, p3) = app
+        .scope(async || {
+            let host = Player::factory().create().await?;
+            let p2 = Player::factory().create().await?;
+            let p3 = Player::factory().create().await?;
+            Ok::<_, laravel::Error>((host, p2, p3))
+        })
+        .await?;
+
+    let code = app
+        .post("/rooms")
+        .acting_as(&host)
+        .await
+        .header("location")
+        .expect("redirect")
+        .rsplit('/')
+        .next()
+        .expect("code")
+        .to_string();
+
+    let p2_initial = app.get(format!("/rooms/{code}")).acting_as(&p2).await;
+    p2_initial.assert_ok();
+    let p2_html = p2_initial.text();
+    let p2_version = p2_html
+        .split("\"version\":\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .or_else(|| {
+            p2_html
+                .split("&quot;version&quot;:&quot;")
+                .nth(1)
+                .and_then(|s| s.split("&quot;").next())
+        })
+        .unwrap_or("")
+        .to_string();
+
+    app.get(format!("/rooms/{code}")).acting_as(&p3).await.assert_ok();
+
+    app.post(format!("/rooms/{code}/matches"))
+        .acting_as(&host)
+        .await
+        .assert_redirect();
+
+    let (match_id, p2_seat_id) = app
+        .scope(async || {
+            let room = Room::query().filter(Room::code.eq(&code)).first_or_fail().await?;
+            let m = room.active_match().await?.expect("active match");
+            let seats = m.seats_in_order().await?;
+            let p2_seat = seats.iter().find(|s| s.player_id == p2.id).expect("p2 seat");
+            Ok::<_, laravel::Error>((m.id, p2_seat.id))
+        })
+        .await?;
+
+    app.post(format!("/rooms/{code}/seats/{p2_seat_id}/forfeit"))
+        .acting_as(&host)
+        .json(serde_json::json!({ "kick": true }))
+        .await
+        .assert_redirect();
+
+    let p2_member_after_kick = app
+        .scope(async || {
+            let room = Room::query().filter(Room::code.eq(&code)).first_or_fail().await?;
+            room.membership_for(p2.id).await
+        })
+        .await?;
+    assert!(p2_member_after_kick.is_none());
+
+    let broadcasts = broadcast::fake();
+
+    // Reverb-triggered partial Inertia reload must redirect home and not recreate membership.
+    app.get(format!("/rooms/{code}"))
+        .acting_as(&p2)
+        .header("X-Inertia", "true")
+        .header("X-Inertia-Version", &p2_version)
+        .header("X-Inertia-Partial-Data", "room")
+        .await
+        .assert_redirect_to("/");
+
+    // Full page refresh while the match is still active must also redirect home.
+    app.get(format!("/rooms/{code}"))
+        .acting_as(&p2)
+        .await
+        .assert_redirect_to("/");
+
+    let p2_member_still_absent = app
+        .scope(async || {
+            let room = Room::query().filter(Room::code.eq(&code)).first_or_fail().await?;
+            room.membership_for(p2.id).await
+        })
+        .await?;
+    assert!(p2_member_still_absent.is_none());
+
+    broadcasts.assert_not_broadcasted::<RoomUpdated>();
+
+    // Once the active match ends, the kicked player may explicitly rejoin the Room.
+    app.post(format!("/rooms/{code}/matches/{match_id}/abort"))
+        .acting_as(&host)
+        .await
+        .assert_redirect();
+
+    app.get(format!("/rooms/{code}")).acting_as(&p2).await.assert_ok();
+
+    let p2_rejoined = app
+        .scope(async || {
+            let room = Room::query().filter(Room::code.eq(&code)).first_or_fail().await?;
+            room.membership_for(p2.id).await
+        })
+        .await?;
+    assert!(p2_rejoined.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn host_launching_match_with_inline_game_and_settings_persists_and_launches_selected_game(
+    app: Application,
+) -> laravel::Result<()> {
+    let (host, p2) = app
+        .scope(async || {
+            let host = Player::factory().create().await?;
+            let p2 = Player::factory().create().await?;
+            Ok::<_, laravel::Error>((host, p2))
+        })
+        .await?;
+
+    let code = app
+        .post("/rooms")
+        .acting_as(&host)
+        .await
+        .header("location")
+        .expect("redirect")
+        .rsplit('/')
+        .next()
+        .expect("code")
+        .to_string();
+
+    app.get(format!("/rooms/{code}")).acting_as(&p2).await.assert_ok();
+
+    app.post(format!("/rooms/{code}/matches"))
+        .acting_as(&host)
+        .json(serde_json::json!({
+            "selected_game": "pusoy_dos",
+            "settings": {
+                "pusoy_dos": {
+                    "end_mode": "play_to_last",
+                    "bombs_enabled": true,
+                }
+            }
+        }))
+        .await
+        .assert_redirect();
+
+    let (room, active) = app
+        .scope(async || {
+            let room = Room::query().filter(Room::code.eq(&code)).first_or_fail().await?;
+            let active = room.active_match().await?.expect("active match");
+            Ok::<_, laravel::Error>((room, active))
+        })
+        .await?;
+
+    assert_eq!(room.selected_game, GameKind::PusoyDos);
+    assert_eq!(room.settings.pusoy_dos.end_mode, "play_to_last");
+    assert!(room.settings.pusoy_dos.bombs_enabled);
+    assert_eq!(active.game, GameKind::PusoyDos);
+    assert_eq!(active.state["public"]["rules"]["end_mode"], "play_to_last");
+    assert_eq!(active.state["public"]["rules"]["bombs_enabled"], true);
 
     Ok(())
 }

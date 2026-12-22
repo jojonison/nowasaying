@@ -465,11 +465,11 @@ async fn wordy_stats_deduplicates_top_5_words_and_computes_metrics(app: Applicat
 }
 
 #[laravel::test]
-async fn placeholder_game_tabs_render_cleanly(app: Application) -> laravel::Result<()> {
-    let viewer = app.scope(async || Player::factory().create().await).await?;
+async fn empty_game_tabs_render_cleanly(app: Application) -> laravel::Result<()> {
+    let spectator = app.scope(async || Player::factory().create().await).await?;
 
     app.get("/stats?tab=pusoy_dos")
-        .acting_as(&viewer)
+        .acting_as(&spectator)
         .await
         .assert_ok()
         .assert_inertia()
@@ -484,7 +484,7 @@ async fn placeholder_game_tabs_render_cleanly(app: Application) -> laravel::Resu
         .equals("wordy", serde_json::Value::Null);
 
     app.get("/stats?tab=tongits")
-        .acting_as(&viewer)
+        .acting_as(&spectator)
         .await
         .assert_ok()
         .assert_inertia()

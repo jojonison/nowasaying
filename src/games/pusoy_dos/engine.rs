@@ -661,7 +661,7 @@ pub fn apply_pass(
 }
 
 pub fn apply_skip(mut state: PusoyDosState, seats: &[SeatSnapshot], target_seat_id: u64) -> (PusoyDosState, bool) {
-    if state.public.phase == "completed" {
+    if state.public.phase == "completed" || state.public.finished_seat_ids.contains(&target_seat_id) {
         return (state, false);
     }
 
@@ -722,7 +722,7 @@ pub struct ForfeitOutcome {
 
 /// Applies a Seat forfeit after the caller has updated `seats` with the target Seat marked `Forfeited`.
 pub fn apply_forfeit(mut state: PusoyDosState, seats: &[SeatSnapshot], forfeited_seat_id: u64) -> ForfeitOutcome {
-    if state.public.phase == "completed" {
+    if state.public.phase == "completed" || state.public.finished_seat_ids.contains(&forfeited_seat_id) {
         return ForfeitOutcome {
             state,
             completed: false,
@@ -871,9 +871,9 @@ pub fn compute_standings_with_finished(
         .enumerate()
         .map(|(idx, candidate)| {
             let placement = (idx + 1) as i32;
-            let outcome = if placement == 1 && !candidate.is_forfeited {
+            let outcome = if candidate.finished_pos == Some(0) || (placement == 1 && !candidate.is_forfeited) {
                 "win"
-            } else if candidate.is_forfeited && !finished_seat_ids.contains(&candidate.seat.id) {
+            } else if candidate.is_forfeited && candidate.finished_pos.is_none() {
                 "forfeited"
             } else {
                 "loss"

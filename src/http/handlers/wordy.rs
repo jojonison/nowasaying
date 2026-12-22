@@ -171,6 +171,9 @@ pub async fn sync(
             laravel::abort!(404, "Wordy match not found in this room.");
         };
 
+        let now = laravel::now().timestamp();
+        let now_ms = now.as_millisecond();
+
         if game_match.status != MatchStatus::Active {
             let state = parse_state(&game_match)?;
             return Ok::<_, laravel::Error>(json!({
@@ -178,12 +181,11 @@ pub async fn sync(
                 "status": game_match.status,
                 "phase": state.public.phase,
                 "roundNumber": state.public.round_number,
+                "serverNowMs": now_ms,
             }));
         }
 
         let mut state = parse_state(&game_match)?;
-        let now = laravel::now().timestamp();
-        let now_ms = now.as_millisecond();
 
         let action = advance_if_due(&mut state, now_ms, &*wordlist, &*rack_generator);
         let changed = action.outcome != RoundOutcome::NoChange;
@@ -210,6 +212,7 @@ pub async fn sync(
             "status": game_match.status,
             "phase": state.public.phase,
             "roundNumber": state.public.round_number,
+            "serverNowMs": now_ms,
         }))
     })
     .await?;

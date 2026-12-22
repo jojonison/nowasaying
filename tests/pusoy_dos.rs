@@ -465,7 +465,7 @@ async fn full_match_completion_ranks_remaining_players_and_persists_five_card_ha
     assert_eq!(hands[1].category, "straight");
     assert!(hands[0].rank_score > hands[1].rank_score);
 
-    // Room view returns completed standings banner while back in lobby!
+    // Room view returns completed standings banner while back in the Room!
     app.get(format!("/rooms/{}", room.code))
         .acting_as(&players[1])
         .await
@@ -719,6 +719,91 @@ async fn play_to_last_transfers_control_clockwise_and_completes_match(app: Appli
     assert_eq!(final_seats[1].outcome.as_deref(), Some("loss"));
     assert_eq!(final_seats[2].placement, Some(3));
     assert_eq!(final_seats[2].outcome.as_deref(), Some("loss"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn host_cannot_forfeit_or_skip_already_finished_seat_in_play_to_last(app: Application) -> laravel::Result<()> {
+    let (room, players) = setup_room_with_players(&app, 3).await?;
+
+    app.patch(format!("/rooms/{}/settings", room.code))
+        .acting_as(&players[0])
+        .json(json!({
+            "selected_game": "pusoy_dos",
+            "settings": { "pusoy_dos": { "end_mode": "play_to_last" } }
+        }))
+        .await
+        .assert_redirect();
+
+    let seat0 = [
+        "3C", "4C", "5C", "6C", "7C", "8C", "9C", "10C", "JC", "QC", "KC", "AC", "2C",
+    ];
+    let seat1 = [
+        "3S", "4S", "5S", "6S", "7S", "8S", "9S", "10S", "JS", "QS", "KS", "AS", "2S",
+    ];
+    let seat2 = [
+        "3H", "4H", "5H", "6H", "7H", "8H", "9H", "10H", "JH", "QH", "KH", "AH", "2H",
+    ];
+    let deck = build_deck(&[&seat0, &seat1, &seat2]);
+    app.swap_as(Arc::new(FixedDeckShuffler::new(deck)) as Arc<dyn DeckShuffler>);
+
+    app.post(format!("/rooms/{}/matches", room.code))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+    let (mut gm, seats) = active_match_and_seats(&app, room.id).await?;
+
+    app.scope(async || {
+        let mut st: PusoyDosState = serde_json::from_value(gm.state.clone()).expect("valid state");
+        st.private.hands.insert(seats[0].id, vec![card("3C")]);
+        st.private.hands.insert(seats[1].id, vec![card("4S")]);
+        st.private.hands.insert(seats[2].id, vec![card("5H"), card("6H")]);
+        st.public.seat_card_counts.insert(seats[0].id, 1);
+        st.public.seat_card_counts.insert(seats[1].id, 1);
+        st.public.seat_card_counts.insert(seats[2].id, 2);
+        let state_json = serde_json::to_value(&st).expect("serialize");
+        laravel::model::update!(gm { state: state_json }).await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    // Seat 0 finishes 1st.
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/play", room.code, gm.id))
+        .acting_as(&players[0])
+        .json(card_json(&["3C"]))
+        .await
+        .assert_redirect();
+
+    // Host cannot skip or forfeit Seat 0 now that it has already finished.
+    app.post(format!("/rooms/{}/seats/{}/skip", room.code, seats[0].id))
+        .acting_as(&players[0])
+        .await
+        .assert_status(422);
+    app.post(format!("/rooms/{}/seats/{}/forfeit", room.code, seats[0].id))
+        .acting_as(&players[0])
+        .await
+        .assert_status(422);
+
+    let seat0_after = app
+        .scope(async || app::models::Seat::find_or_fail(seats[0].id).await)
+        .await?;
+    assert_eq!(seat0_after.status, SeatStatus::Active);
+    assert_eq!(seat0_after.placement, Some(1));
+    assert_eq!(seat0_after.outcome.as_deref(), Some("win"));
+
+    // Seat 1 plays 4S to complete the match; Seat 0 remains placement 1 "win".
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/play", room.code, gm.id))
+        .acting_as(&players[1])
+        .json(card_json(&["4S"]))
+        .await
+        .assert_redirect();
+
+    let final_seats = app
+        .scope(async || GameMatch::find_or_fail(gm.id).await?.seats_in_order().await)
+        .await?;
+    assert_eq!(final_seats[0].placement, Some(1));
+    assert_eq!(final_seats[0].outcome.as_deref(), Some("win"));
 
     Ok(())
 }

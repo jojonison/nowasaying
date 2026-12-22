@@ -572,3 +572,101 @@ async fn wordy_forfeit_completing_match_broadcasts_match_updated_once(app: Appli
 
     Ok(())
 }
+
+#[laravel::test]
+async fn sync_and_room_view_expose_server_now_ms_for_clock_skew_adjustment(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    app.swap_as(fixed_wordlist(&["cat"]));
+    app.swap_as(SequenceRackGenerator::single(vec!['C', 'A', 'T', 'S', 'E', 'R', 'O']));
+
+    let (code, players) = create_room_and_players(&app, 2).await?;
+    let match_id = launch_wordy_with_settings(&app, &players[0], &code, 7, 10, 3).await?;
+    let expected_now_ms = app
+        .scope(async || Ok::<_, laravel::Error>(laravel::now().timestamp().as_millisecond()))
+        .await?;
+
+    app.get(format!("/rooms/{code}"))
+        .acting_as(&players[0])
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("serverNowMs", expected_now_ms);
+
+    let sync_res = app
+        .post(format!("/rooms/{code}/matches/{match_id}/wordy/sync"))
+        .acting_as(&players[0])
+        .json(json!({}))
+        .await;
+    sync_res.assert_ok();
+    let body: serde_json::Value = sync_res.json();
+    assert_eq!(body["changed"], false);
+    assert_eq!(body["serverNowMs"], expected_now_ms);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn forfeiting_down_to_one_player_in_round_one_completes_match_with_standings_and_null_last_round(
+    app: Application,
+) -> laravel::Result<()> {
+    app.freeze_time();
+    app.swap_as(fixed_wordlist(&["cat"]));
+    app.swap_as(SequenceRackGenerator::single(vec!['C', 'A', 'T', 'S', 'E', 'R', 'O']));
+
+    let (code, players) = create_room_and_players(&app, 2).await?;
+    let match_id = launch_wordy_with_settings(&app, &players[0], &code, 7, 10, 3).await?;
+
+    let seats = app
+        .scope(async || {
+            let m = GameMatch::find_or_fail(match_id).await?;
+            m.seats_in_order().await
+        })
+        .await?;
+    let p1_seat = seats.iter().find(|s| s.player_id == players[1].id).unwrap();
+
+    app.post(format!("/rooms/{code}/seats/{}/forfeit", p1_seat.id))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+
+    let done = app.scope(async || GameMatch::find_or_fail(match_id).await).await?;
+    assert_eq!(done.status, MatchStatus::Completed);
+    assert_eq!(done.winner_player_id, Some(players[0].id));
+    assert!(done.state["public"]["lastRound"].is_null());
+
+    app.get(format!("/rooms/{code}"))
+        .acting_as(&players[0])
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("completedWordyMatch.state.phase", "completed")
+        .equals("completedWordyMatch.state.winnerPlayerId", players[0].id)
+        .equals("completedWordyMatch.state.lastRound", serde_json::Value::Null)
+        .has_count("completedWordyMatch.state.standings", 2);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn host_skip_is_rejected_for_wordy_matches(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    app.swap_as(fixed_wordlist(&["cat"]));
+    app.swap_as(SequenceRackGenerator::single(vec!['C', 'A', 'T', 'S', 'E', 'R', 'O']));
+
+    let (code, players) = create_room_and_players(&app, 2).await?;
+    let match_id = launch_wordy_with_settings(&app, &players[0], &code, 7, 10, 3).await?;
+
+    let seats = app
+        .scope(async || {
+            let m = GameMatch::find_or_fail(match_id).await?;
+            m.seats_in_order().await
+        })
+        .await?;
+
+    app.post(format!("/rooms/{code}/seats/{}/skip", seats[0].id))
+        .acting_as(&players[0])
+        .await
+        .assert_status(422);
+
+    Ok(())
+}

@@ -38,18 +38,6 @@ export interface RoomSettings {
     tongits: TongitsSettings;
 }
 
-export interface RoomDirectoryEntry {
-    id: number;
-    code: string;
-    hostUsername: string;
-    playerCount: number;
-    selectedGame: GameKind;
-    selectedGameLabel: string;
-    hasActiveMatch: boolean;
-    activeMatchGame: GameKind | null;
-    activeMatchGameLabel: string | null;
-}
-
 export interface RoomMemberView {
     id: number;
     playerId: number;
@@ -150,23 +138,6 @@ export interface PusoyDosPublicState {
     standings: PusoyDosStandingEntry[];
 }
 
-export interface CompletedStandingView {
-    seatId: number;
-    playerId: number;
-    username: string;
-    placement: number;
-    outcome: string;
-    cardsRemaining: number;
-    highestCard: PlayingCardData | null;
-}
-
-export interface CompletedPusoyDosView {
-    matchId: number;
-    winnerPlayerId: number | null;
-    standings: CompletedStandingView[];
-    endedAt: string | null;
-}
-
 export type WordyPhase = 'playing' | 'between_rounds' | 'completed';
 
 export type WordyInvalidReason = 'empty' | 'invalid_characters' | 'too_short' | 'not_in_rack' | 'not_in_wordlist';
@@ -222,12 +193,6 @@ export interface WordyPublicState {
 export interface WordyMySubmission {
     word: string;
     locked: boolean;
-}
-
-export interface CompletedWordyMatchView {
-    id: number;
-    state: WordyPublicState;
-    seats: SeatView[];
 }
 
 export type TongitsMeldKind = 'set' | 'run';
@@ -327,37 +292,7 @@ export interface TongitsPublicState {
     standings: TongitsStandingEntry[];
 }
 
-export interface CompletedTongitsStandingView {
-    seatId: number;
-    playerId: number;
-    username: string;
-    placement: number;
-    outcome: string;
-    handCount: number;
-    deadwood: number;
-    isBurned: boolean;
-    secretMelds: TongitsSecretMeld[];
-    deadwoodCards: PlayingCardData[];
-    revealed: boolean;
-    fightRole: string | null;
-}
-
-export interface CompletedTongitsView {
-    matchId: number;
-    winnerPlayerId: number | null;
-    winnerUsername: string | null;
-    winMethod: string | null;
-    winReason: string | null;
-    turnCount: number;
-    jackpotMode: boolean;
-    handNumber: number;
-    streakCount: number;
-    standings: CompletedTongitsStandingView[];
-    endedAt: string | null;
-}
-
 export type StatsPeriod = 'all' | 'today';
-export type StatsTab = 'overall' | 'wordy' | 'pusoy_dos' | 'tongits';
 
 export interface MatchPlayerSummary {
     playerId: number;
@@ -379,108 +314,6 @@ export interface RecentMatchView {
     players: MatchPlayerSummary[];
 }
 
-export interface OverallSummary {
-    totalMatches: number;
-    activePlayers: number;
-    wordyMatches: number;
-    pusoyDosMatches: number;
-    tongitsMatches: number;
-}
-
-export interface OverallLeaderboardRow {
-    rank: number;
-    playerId: number;
-    username: string;
-    matchesPlayed: number;
-    wins: number;
-    winRate: number;
-}
-
-export interface OverallStatsView {
-    summary: OverallSummary;
-    leaderboard: OverallLeaderboardRow[];
-    recentMatches: RecentMatchView[];
-}
-
-export interface WordySummary {
-    totalMatches: number;
-    totalSubmissions: number;
-    totalValidSubmissions: number;
-    avgValidWordLength: number;
-    validAccuracyPct: number;
-}
-
-export interface WordyLeaderboardRow {
-    rank: number;
-    playerId: number;
-    username: string;
-    matchWins: number;
-    matchesPlayed: number;
-    roundWins: number;
-    validSubmissions: number;
-    totalSubmissions: number;
-    avgValidWordLength: number;
-    validAccuracyPct: number;
-}
-
-export interface WordyLongestWordRow {
-    rank: number;
-    word: string;
-    length: number;
-    playerId: number;
-    username: string;
-    achievedAt: string;
-}
-
-export interface WordyStatsView {
-    summary: WordySummary;
-    leaderboard: WordyLeaderboardRow[];
-    topLongestWords: WordyLongestWordRow[];
-}
-
-export interface PlayerOverallRecord {
-    matchesPlayed: number;
-    wins: number;
-    losses: number;
-    winRate: number;
-}
-
-export interface PlayerGameBreakdown {
-    game: GameKind;
-    gameLabel: string;
-    matchesPlayed: number;
-    wins: number;
-    winRate: number;
-}
-
-export interface PlayerWordyHighlights {
-    matchesPlayed: number;
-    matchWins: number;
-    roundWins: number;
-    longestValidWord: string | null;
-    longestValidWordLength: number | null;
-    avgValidWordLength: number;
-    validSubmissions: number;
-    totalSubmissions: number;
-    validAccuracyPct: number;
-}
-
-export interface PusoyDosSummary {
-    totalMatches: number;
-    totalFiveCardHands: number;
-    avgCardsRemainingOnLoss: number;
-}
-
-export interface PusoyDosLeaderboardRow {
-    rank: number;
-    playerId: number;
-    username: string;
-    matchesPlayed: number;
-    wins: number;
-    winRate: number;
-    avgCardsRemainingOnLoss: number;
-}
-
 export interface PusoyDosBestHandRow {
     id: number;
     rank: number;
@@ -488,51 +321,6 @@ export interface PusoyDosBestHandRow {
     categoryLabel: string;
     rankScore: number;
     cards: PlayingCardData[];
-    playerId: number;
-    username: string;
-    achievedAt: string;
-}
-
-export interface PusoyDosStatsView {
-    summary: PusoyDosSummary;
-    leaderboard: PusoyDosLeaderboardRow[];
-    topBestHands: PusoyDosBestHandRow[];
-}
-
-export interface PlayerPusoyDosHighlights {
-    matchesPlayed: number;
-    wins: number;
-    winRate: number;
-    avgCardsRemainingOnLoss: number;
-    bestHand: PusoyDosBestHandRow | null;
-}
-
-export interface TongitsSummary {
-    totalMatches: number;
-    totalTongitsWins: number;
-    totalFightWins: number;
-    totalBurns: number;
-    fastestTongitsTurns: number | null;
-}
-
-export interface TongitsLeaderboardRow {
-    rank: number;
-    playerId: number;
-    username: string;
-    matchesPlayed: number;
-    matchWins: number;
-    winRate: number;
-    tongitsWins: number;
-    fightWins: number;
-    stockOutWins: number;
-    timesBurned: number;
-    longestWinStreak: number;
-}
-
-export interface TongitsFastestWinRow {
-    rank: number;
-    matchId: number;
-    turnCount: number;
     playerId: number;
     username: string;
     achievedAt: string;
@@ -547,24 +335,4 @@ export interface TongitsBestMeldRow {
     playerId: number;
     username: string;
     achievedAt: string;
-}
-
-export interface TongitsStatsView {
-    summary: TongitsSummary;
-    leaderboard: TongitsLeaderboardRow[];
-    fastestTongits: TongitsFastestWinRow[];
-    bestSets: TongitsBestMeldRow[];
-    longestRuns: TongitsBestMeldRow[];
-}
-
-export interface PlayerTongitsHighlights {
-    matchesPlayed: number;
-    wins: number;
-    winRate: number;
-    tongitsWins: number;
-    fightWins: number;
-    timesBurned: number;
-    longestWinStreak: number;
-    fastestTongitsTurns: number | null;
-    bestMeld: TongitsBestMeldRow | null;
 }

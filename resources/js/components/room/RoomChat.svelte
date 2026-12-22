@@ -216,7 +216,7 @@
                                 </span>
                                 <span class="tabular-nums">{formatTime(message.createdAt)}</span>
                             </div>
-                            <p class="break-words whitespace-pre-wrap">{message.body}</p>
+                            <p class="wrap-break-word whitespace-pre-wrap">{message.body}</p>
                         </div>
                     {/each}
                 {/if}

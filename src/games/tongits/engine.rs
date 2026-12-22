@@ -72,6 +72,18 @@ pub struct ExposedMeld {
     pub owner_seat_id: u64,
     pub kind: MeldKind,
     pub cards: Vec<Card>,
+    #[serde(default)]
+    pub own_cards: Vec<Card>,
+}
+
+impl ExposedMeld {
+    pub fn owner_cards(&self) -> &[Card] {
+        if self.own_cards.is_empty() {
+            &self.cards
+        } else {
+            &self.own_cards
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -748,6 +760,7 @@ pub fn apply_pickup_discard(
         owner_seat_id: seat_id,
         kind,
         cards: combined.clone(),
+        own_cards: combined.clone(),
     });
 
     let hand_count = hand_len(&state, seat_id);
@@ -792,6 +805,7 @@ pub fn apply_expose_meld(mut state: TongitsState, seat_id: u64, cards: &[Card]) 
         owner_seat_id: seat_id,
         kind,
         cards: sorted.clone(),
+        own_cards: sorted.clone(),
     });
 
     let hand_count = hand_len(&state, seat_id);
@@ -845,7 +859,15 @@ pub fn apply_sapaw(
     let combined = validate_sapaw(&state.public.exposed_melds[meld_idx], cards)?;
 
     remove_from_hand(&mut state, seat_id, cards);
-    state.public.exposed_melds[meld_idx].cards = combined;
+    let meld = &mut state.public.exposed_melds[meld_idx];
+    if meld.own_cards.is_empty() {
+        meld.own_cards = meld.cards.clone();
+    }
+    if seat_id == owner_seat_id {
+        meld.own_cards.extend_from_slice(cards);
+        sort_tongits_hand(&mut meld.own_cards);
+    }
+    meld.cards = combined;
 
     let mut added_sorted = cards.to_vec();
     sort_tongits_hand(&mut added_sorted);
@@ -1085,7 +1107,10 @@ pub fn apply_skip(mut state: TongitsState, seat_id: u64) -> TongitsState {
 }
 
 pub fn apply_forfeit(mut state: TongitsState, seat_id: u64) -> TongitsState {
-    if !matches!(state.public.phase, TongitsPhase::Playing | TongitsPhase::Fighting) {
+    if !matches!(
+        state.public.phase,
+        TongitsPhase::Playing | TongitsPhase::Fighting | TongitsPhase::HandOver
+    ) {
         return state;
     }
     if let Some(seat) = seat_mut(&mut state, seat_id) {
@@ -1109,6 +1134,63 @@ pub fn apply_forfeit(mut state: TongitsState, seat_id: u64) -> TongitsState {
         .filter(|s| s.status == SeatStatus::Active)
         .map(|s| s.seat_id)
         .collect();
+
+    if state.public.phase == TongitsPhase::HandOver {
+        if active_seats.len() == 1 {
+            let winner_seat_id = active_seats[0];
+            let winner_player_id = state
+                .public
+                .seats
+                .iter()
+                .find(|s| s.seat_id == winner_seat_id)
+                .map(|s| s.player_id);
+            let mut standings: Vec<TongitsStandingEntry> = state
+                .public
+                .seats
+                .iter()
+                .map(|seat| {
+                    let is_winner = seat.seat_id == winner_seat_id;
+                    let hand_count = state
+                        .private
+                        .hands
+                        .get(&seat.seat_id.to_string())
+                        .map(|v| v.len())
+                        .unwrap_or(seat.hand_count);
+                    TongitsStandingEntry {
+                        seat_id: seat.seat_id,
+                        player_id: seat.player_id,
+                        placement: if is_winner { 1 } else { 2 },
+                        outcome: if is_winner {
+                            "win".to_string()
+                        } else {
+                            "forfeited".to_string()
+                        },
+                        hand_count,
+                        deadwood: 0,
+                        is_burned: seat.is_burned,
+                        secret_melds: Vec::new(),
+                        deadwood_cards: Vec::new(),
+                        revealed: false,
+                        fight_role: None,
+                    }
+                })
+                .collect();
+            standings.sort_by_key(|entry| (if entry.seat_id == winner_seat_id { 0 } else { 1 }, entry.seat_id));
+            for (idx, entry) in standings.iter_mut().enumerate() {
+                entry.placement = (idx as i32) + 1;
+            }
+
+            state.public.phase = TongitsPhase::Completed;
+            state.public.current_seat_id = None;
+            state.public.fight = None;
+            state.public.winner_seat_id = Some(winner_seat_id);
+            state.public.winner_player_id = winner_player_id;
+            state.public.win_method = Some("forfeit".into());
+            state.public.win_reason = Some("forfeit".into());
+            state.public.standings = standings;
+        }
+        return state;
+    }
 
     if active_seats.len() == 1 {
         state.public.fight = None;

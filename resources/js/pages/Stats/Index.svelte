@@ -7,13 +7,133 @@
     import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
     import AppLayout from '@/layouts/AppLayout.svelte';
     import type {
-        OverallStatsView,
-        PusoyDosStatsView,
+        PusoyDosBestHandRow,
+        RecentMatchView,
         StatsPeriod,
-        StatsTab,
-        TongitsStatsView,
-        WordyStatsView,
+        TongitsBestMeldRow,
     } from '@/types';
+
+    type StatsTab = 'overall' | 'wordy' | 'pusoy_dos' | 'tongits';
+
+    interface OverallSummary {
+        totalMatches: number;
+        activePlayers: number;
+        wordyMatches: number;
+        pusoyDosMatches: number;
+        tongitsMatches: number;
+    }
+
+    interface OverallLeaderboardRow {
+        rank: number;
+        playerId: number;
+        username: string;
+        matchesPlayed: number;
+        wins: number;
+        winRate: number;
+    }
+
+    interface OverallStatsView {
+        summary: OverallSummary;
+        leaderboard: OverallLeaderboardRow[];
+        recentMatches: RecentMatchView[];
+    }
+
+    interface WordySummary {
+        totalMatches: number;
+        totalSubmissions: number;
+        totalValidSubmissions: number;
+        avgValidWordLength: number;
+        validAccuracyPct: number;
+    }
+
+    interface WordyLeaderboardRow {
+        rank: number;
+        playerId: number;
+        username: string;
+        matchWins: number;
+        matchesPlayed: number;
+        roundWins: number;
+        validSubmissions: number;
+        totalSubmissions: number;
+        avgValidWordLength: number;
+        validAccuracyPct: number;
+    }
+
+    interface WordyLongestWordRow {
+        rank: number;
+        word: string;
+        length: number;
+        playerId: number;
+        username: string;
+        achievedAt: string;
+    }
+
+    interface WordyStatsView {
+        summary: WordySummary;
+        leaderboard: WordyLeaderboardRow[];
+        topLongestWords: WordyLongestWordRow[];
+    }
+
+    interface PusoyDosSummary {
+        totalMatches: number;
+        totalFiveCardHands: number;
+        avgCardsRemainingOnLoss: number;
+    }
+
+    interface PusoyDosLeaderboardRow {
+        rank: number;
+        playerId: number;
+        username: string;
+        matchesPlayed: number;
+        wins: number;
+        winRate: number;
+        avgCardsRemainingOnLoss: number;
+    }
+
+    interface PusoyDosStatsView {
+        summary: PusoyDosSummary;
+        leaderboard: PusoyDosLeaderboardRow[];
+        topBestHands: PusoyDosBestHandRow[];
+    }
+
+    interface TongitsSummary {
+        totalMatches: number;
+        totalTongitsWins: number;
+        totalFightWins: number;
+        totalBurns: number;
+        fastestTongitsTurns: number | null;
+    }
+
+    interface TongitsLeaderboardRow {
+        rank: number;
+        playerId: number;
+        username: string;
+        matchesPlayed: number;
+        matchWins: number;
+        winRate: number;
+        tongitsWins: number;
+        fightWins: number;
+        stockOutWins: number;
+        timesBurned: number;
+        longestWinStreak: number;
+    }
+
+    interface TongitsFastestWinRow {
+        rank: number;
+        matchId: number;
+        turnCount: number;
+        playerId: number;
+        username: string;
+        achievedAt: string;
+    }
+
+    interface TongitsStatsView {
+        summary: TongitsSummary;
+        leaderboard: TongitsLeaderboardRow[];
+        fastestTongits: TongitsFastestWinRow[];
+        bestSets: TongitsBestMeldRow[];
+        longestRuns: TongitsBestMeldRow[];
+    }
 
     interface Props {
         period: StatsPeriod;

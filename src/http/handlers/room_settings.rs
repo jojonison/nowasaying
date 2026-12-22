@@ -5,7 +5,9 @@ use laravel::validation::Sometimes;
 
 use crate::events::RoomUpdated;
 use crate::http::handlers::rooms;
-use crate::models::{GameKind, Player, PusoyDosSettings, Room, RoomPolicy, TongitsSettings, WordySettings};
+use crate::models::{
+    GameKind, Player, PusoyDosSettings, Room, RoomPolicy, RoomSettings, TongitsSettings, WordySettings,
+};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -58,14 +60,7 @@ pub async fn update(
 
     player.authorize(RoomPolicy::manage, &room).await?;
 
-    let selected_game = form.selected_game.present().copied().unwrap_or(room.selected_game);
-    let mut settings = room.settings.clone();
-
-    if let Some(input) = form.settings.present() {
-        apply_wordy(&mut settings.wordy, &input.wordy);
-        apply_pusoy_dos(&mut settings.pusoy_dos, &input.pusoy_dos);
-        apply_tongits(&mut settings.tongits, &input.tongits);
-    }
+    let (selected_game, settings) = apply_settings_update(&room, &form);
 
     update!(room {
         selected_game,
@@ -81,6 +76,19 @@ pub async fn update(
     .await?;
 
     Ok(redirect!(rooms::show, room.code))
+}
+
+pub fn apply_settings_update(room: &Room, form: &UpdateRoomSettings) -> (GameKind, RoomSettings) {
+    let selected_game = form.selected_game.present().copied().unwrap_or(room.selected_game);
+    let mut settings = room.settings.clone();
+
+    if let Some(input) = form.settings.present() {
+        apply_wordy(&mut settings.wordy, &input.wordy);
+        apply_pusoy_dos(&mut settings.pusoy_dos, &input.pusoy_dos);
+        apply_tongits(&mut settings.tongits, &input.tongits);
+    }
+
+    (selected_game, settings)
 }
 
 fn apply_wordy(target: &mut WordySettings, input: &Sometimes<WordySettingsInput>) {

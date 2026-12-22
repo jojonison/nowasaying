@@ -17,7 +17,19 @@
     import { Input } from '@/components/ui/input';
     import { Label } from '@/components/ui/label';
     import AppLayout from '@/layouts/AppLayout.svelte';
-    import type { AuthProps, RoomDirectoryEntry } from '@/types';
+    import type { AuthProps, GameKind } from '@/types';
+
+    interface RoomDirectoryEntry {
+        id: number;
+        code: string;
+        hostUsername: string;
+        playerCount: number;
+        selectedGame: GameKind;
+        selectedGameLabel: string;
+        hasActiveMatch: boolean;
+        activeMatchGame: GameKind | null;
+        activeMatchGameLabel: string | null;
+    }
 
     interface Props {
         laravelVersion: string;
@@ -65,7 +77,7 @@
                             Pick a room, {player.username}.
                         </h1>
                         <p class="text-muted-foreground text-sm">
-                            Join an open table below, enter a friend&apos;s short code, or open a new room for the night.
+                            Join an open Room below, enter a friend&apos;s short code, or open a new room for the night.
                         </p>
                     </div>
 

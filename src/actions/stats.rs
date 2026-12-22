@@ -321,207 +321,406 @@ pub fn pct(numerator: u64, denominator: u64) -> f64 {
     }
 }
 
-#[derive(Debug, db::FromRow)]
-struct OverallSummaryRow {
-    total_matches: i64,
-    active_players: i64,
-    wordy_matches: i64,
-    pusoy_dos_matches: i64,
-    tongits_matches: i64,
-}
-
-#[derive(Debug, db::FromRow)]
-struct OverallLeaderboardDbRow {
-    player_id: i64,
-    username: String,
-    matches_played: i64,
-    wins: i64,
-}
-
-#[derive(Debug, db::FromRow)]
-struct RecentMatchDbRow {
-    id: i64,
-    game: String,
-    room_code: String,
-    winner_player_id: Option<i64>,
-    winner_username: Option<String>,
-    ended_at: Timestamp,
-}
-
-#[derive(Debug, db::FromRow)]
-struct MatchSeatDbRow {
-    match_id: i64,
-    player_id: i64,
-    username: String,
-    placement: Option<i32>,
-    outcome: Option<String>,
-}
-
-#[derive(Debug, db::FromRow)]
-struct WordySummaryDbRow {
-    total_submissions: i64,
-    total_valid_submissions: i64,
-    avg_valid_word_length: f64,
-}
-
-#[derive(Debug, db::FromRow)]
-struct WordyLeaderboardDbRow {
-    player_id: i64,
-    username: String,
-    matches_played: i64,
-    match_wins: i64,
-    round_wins: i64,
-    valid_submissions: i64,
-    total_submissions: i64,
-    avg_valid_word_length: f64,
-}
-
-#[derive(Debug, db::FromRow)]
-struct WordyLongestWordDbRow {
-    word: String,
-    length: i32,
-    player_id: i64,
-    username: String,
-    achieved_at: Timestamp,
-}
-
-#[derive(Debug, db::FromRow)]
-struct PusoyDosSummaryDbRow {
-    total_matches: i64,
-    total_five_card_hands: i64,
-    avg_cards_remaining_on_loss: f64,
-}
-
-#[derive(Debug, db::FromRow)]
-struct PusoyDosLeaderboardDbRow {
-    player_id: i64,
-    username: String,
-    matches_played: i64,
-    wins: i64,
-    avg_cards_remaining_on_loss: f64,
-}
-
-#[derive(Debug, db::FromRow)]
-struct PusoyDosBestHandDbRow {
-    id: i64,
-    category: String,
-    rank_score: i64,
-    cards: serde_json::Value,
-    player_id: i64,
-    username: String,
-    achieved_at: Timestamp,
-}
-
-#[derive(Debug, db::FromRow)]
-struct TongitsSummaryDbRow {
-    total_matches: i64,
-    total_tongits_wins: i64,
-    total_fight_wins: i64,
-    total_burns: i64,
-    fastest_tongits_turns: Option<i32>,
-}
-
-#[derive(Debug, db::FromRow)]
-struct TongitsLeaderboardDbRow {
-    player_id: i64,
-    username: String,
-    matches_played: i64,
-    match_wins: i64,
-    tongits_wins: i64,
-    fight_wins: i64,
-    stock_out_wins: i64,
-    times_burned: i64,
-}
-
-#[derive(Debug, db::FromRow)]
-struct TongitsStreakDbRow {
-    player_id: i64,
-    is_win: bool,
-}
-
-#[derive(Debug, db::FromRow)]
-struct TongitsFastestWinDbRow {
-    match_id: i64,
-    turn_count: i32,
-    player_id: i64,
-    username: String,
-    achieved_at: Timestamp,
-}
-
-#[derive(Debug, db::FromRow)]
-struct TongitsBestMeldDbRow {
-    id: i64,
-    kind: String,
-    size: i32,
-    cards: serde_json::Value,
-    player_id: i64,
-    username: String,
-    achieved_at: Timestamp,
-}
-
-async fn tongits_longest_win_streaks(
-    period: StatsPeriod,
-    player_id: Option<u64>,
-) -> laravel::Result<HashMap<i64, u64>> {
+pub async fn overall_stats(period: StatsPeriod) -> laravel::Result<OverallStatsView> {
     let (is_all, start, end) = period_window(period)?;
-    let filter_player = player_id.is_some();
-    let target_player_id = player_id.unwrap_or(0) as i64;
 
-    let rows: Vec<TongitsStreakDbRow> = db::query!(
+    let summary_row: OverallSummaryRow = db::query!(
         "SELECT
-            ordered.player_id,
-            ordered.is_win
-        FROM (
-            SELECT DISTINCT
-                s.player_id,
-                m.id AS match_id,
-                COALESCE(m.winner_player_id = s.player_id, false) AS is_win,
-                COALESCE(m.ended_at, m.updated_at) AS match_time
-            FROM seats s
-            INNER JOIN matches m ON m.id = s.match_id
-            WHERE m.status = 'completed'
-              AND m.game = 'tongits'
-              AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
-              AND (NOT {filter_player} OR s.player_id = {target_player_id})
-        ) ordered
-        ORDER BY ordered.player_id ASC, ordered.match_time ASC, ordered.match_id ASC"
+            COUNT(DISTINCT m.id)::bigint AS total_matches,
+            COUNT(DISTINCT s.player_id)::bigint AS active_players,
+            COUNT(DISTINCT CASE WHEN m.game = 'wordy' THEN m.id END)::bigint AS wordy_matches,
+            COUNT(DISTINCT CASE WHEN m.game = 'pusoy_dos' THEN m.id END)::bigint AS pusoy_dos_matches,
+            COUNT(DISTINCT CASE WHEN m.game = 'tongits' THEN m.id END)::bigint AS tongits_matches
+        FROM matches m
+        LEFT JOIN seats s ON s.match_id = m.id
+        WHERE m.status = 'completed'
+          AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))"
+    )
+    .select_one_as()
+    .await?
+    .unwrap_or(OverallSummaryRow {
+        total_matches: 0,
+        active_players: 0,
+        wordy_matches: 0,
+        pusoy_dos_matches: 0,
+        tongits_matches: 0,
+    });
+
+    let leaderboard_rows: Vec<OverallLeaderboardDbRow> = db::query!(
+        "SELECT
+            p.id AS player_id,
+            p.username,
+            COUNT(DISTINCT m.id)::bigint AS matches_played,
+            COUNT(DISTINCT CASE WHEN m.winner_player_id = p.id THEN m.id END)::bigint AS wins
+        FROM seats s
+        INNER JOIN matches m ON m.id = s.match_id
+        INNER JOIN players p ON p.id = s.player_id
+        WHERE m.status = 'completed'
+          AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
+        GROUP BY p.id, p.username
+        ORDER BY
+            wins DESC,
+            CASE
+                WHEN COUNT(DISTINCT m.id) > 0
+                THEN COUNT(DISTINCT CASE WHEN m.winner_player_id = p.id THEN m.id END)::double precision
+                     / COUNT(DISTINCT m.id)::double precision
+                ELSE 0
+            END DESC,
+            matches_played DESC,
+            p.username ASC"
     )
     .select_as()
     .await?;
 
-    let mut current_streaks: HashMap<i64, u64> = HashMap::new();
-    let mut best_streaks: HashMap<i64, u64> = HashMap::new();
-
-    for row in rows {
-        let current = current_streaks.entry(row.player_id).or_insert(0);
-        let best = best_streaks.entry(row.player_id).or_insert(0);
-        if row.is_win {
-            *current += 1;
-            if *current > *best {
-                *best = *current;
+    let leaderboard = leaderboard_rows
+        .into_iter()
+        .enumerate()
+        .map(|(idx, row)| {
+            let matches_played = row.matches_played.max(0) as u64;
+            let wins = row.wins.max(0) as u64;
+            OverallLeaderboardRow {
+                rank: idx + 1,
+                player_id: row.player_id as u64,
+                username: row.username,
+                matches_played,
+                wins,
+                win_rate: pct(wins, matches_played),
             }
-        } else {
-            *current = 0;
-        }
-    }
+        })
+        .collect();
 
-    Ok(best_streaks)
+    let recent_matches = recent_completed_matches(period, None).await?;
+
+    Ok(OverallStatsView {
+        summary: OverallSummary {
+            total_matches: summary_row.total_matches.max(0) as u64,
+            active_players: summary_row.active_players.max(0) as u64,
+            wordy_matches: summary_row.wordy_matches.max(0) as u64,
+            pusoy_dos_matches: summary_row.pusoy_dos_matches.max(0) as u64,
+            tongits_matches: summary_row.tongits_matches.max(0) as u64,
+        },
+        leaderboard,
+        recent_matches,
+    })
 }
 
-fn map_best_meld_rows(rows: Vec<TongitsBestMeldDbRow>) -> Vec<TongitsBestMeldRow> {
-    rows.into_iter()
+pub async fn wordy_stats(period: StatsPeriod) -> laravel::Result<WordyStatsView> {
+    let (is_all, start, end) = period_window(period)?;
+
+    let total_matches = db::query!(
+        "SELECT COUNT(*)::bigint
+        FROM matches m
+        WHERE m.status = 'completed'
+          AND m.game = 'wordy'
+          AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0)
+    .max(0) as u64;
+
+    let sub_summary: WordySummaryDbRow = db::query!(
+        "SELECT
+            COUNT(ws.id)::bigint AS total_submissions,
+            COUNT(CASE WHEN ws.is_valid THEN 1 END)::bigint AS total_valid_submissions,
+            COALESCE(AVG(ws.length) FILTER (WHERE ws.is_valid), 0)::double precision AS avg_valid_word_length
+        FROM wordy_submissions ws
+        INNER JOIN matches m ON m.id = ws.match_id
+        WHERE m.status = 'completed'
+          AND m.game = 'wordy'
+          AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))"
+    )
+    .select_one_as()
+    .await?
+    .unwrap_or(WordySummaryDbRow {
+        total_submissions: 0,
+        total_valid_submissions: 0,
+        avg_valid_word_length: 0.0,
+    });
+
+    let total_submissions = sub_summary.total_submissions.max(0) as u64;
+    let total_valid_submissions = sub_summary.total_valid_submissions.max(0) as u64;
+
+    let leaderboard_rows: Vec<WordyLeaderboardDbRow> = db::query!(
+        "WITH player_matches AS (
+            SELECT
+                p.id AS player_id,
+                p.username,
+                COUNT(DISTINCT m.id)::bigint AS matches_played,
+                COUNT(DISTINCT CASE WHEN m.winner_player_id = p.id THEN m.id END)::bigint AS match_wins
+            FROM seats s
+            INNER JOIN matches m ON m.id = s.match_id
+            INNER JOIN players p ON p.id = s.player_id
+            WHERE m.status = 'completed'
+              AND m.game = 'wordy'
+              AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
+            GROUP BY p.id, p.username
+        ),
+        player_subs AS (
+            SELECT
+                ws.player_id,
+                COUNT(CASE WHEN ws.is_winner THEN 1 END)::bigint AS round_wins,
+                COUNT(CASE WHEN ws.is_valid THEN 1 END)::bigint AS valid_submissions,
+                COUNT(ws.id)::bigint AS total_submissions,
+                COALESCE(AVG(ws.length) FILTER (WHERE ws.is_valid), 0)::double precision AS avg_valid_word_length
+            FROM wordy_submissions ws
+            INNER JOIN matches m ON m.id = ws.match_id
+            WHERE m.status = 'completed'
+              AND m.game = 'wordy'
+              AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
+            GROUP BY ws.player_id
+        )
+        SELECT
+            pm.player_id,
+            pm.username,
+            pm.matches_played,
+            pm.match_wins,
+            COALESCE(ps.round_wins, 0)::bigint AS round_wins,
+            COALESCE(ps.valid_submissions, 0)::bigint AS valid_submissions,
+            COALESCE(ps.total_submissions, 0)::bigint AS total_submissions,
+            COALESCE(ps.avg_valid_word_length, 0)::double precision AS avg_valid_word_length
+        FROM player_matches pm
+        LEFT JOIN player_subs ps ON ps.player_id = pm.player_id
+        ORDER BY
+            pm.match_wins DESC,
+            COALESCE(ps.round_wins, 0) DESC,
+            COALESCE(ps.avg_valid_word_length, 0) DESC,
+            pm.username ASC"
+    )
+    .select_as()
+    .await?;
+
+    let leaderboard = leaderboard_rows
+        .into_iter()
         .enumerate()
-        .map(|(idx, row)| TongitsBestMeldRow {
+        .map(|(idx, row)| {
+            let valid_submissions = row.valid_submissions.max(0) as u64;
+            let total_submissions = row.total_submissions.max(0) as u64;
+            WordyLeaderboardRow {
+                rank: idx + 1,
+                player_id: row.player_id as u64,
+                username: row.username,
+                match_wins: row.match_wins.max(0) as u64,
+                matches_played: row.matches_played.max(0) as u64,
+                round_wins: row.round_wins.max(0) as u64,
+                valid_submissions,
+                total_submissions,
+                avg_valid_word_length: round_1dp(row.avg_valid_word_length),
+                valid_accuracy_pct: pct(valid_submissions, total_submissions),
+            }
+        })
+        .collect();
+
+    let longest_rows: Vec<WordyLongestWordDbRow> = db::query!(
+        "WITH deduped AS (
+            SELECT DISTINCT ON (ws.player_id, LOWER(ws.word))
+                ws.id,
+                LOWER(ws.word) AS word,
+                ws.length,
+                ws.player_id,
+                p.username,
+                COALESCE(ws.created_at, m.ended_at) AS achieved_at
+            FROM wordy_submissions ws
+            INNER JOIN matches m ON m.id = ws.match_id
+            INNER JOIN players p ON p.id = ws.player_id
+            WHERE m.status = 'completed'
+              AND m.game = 'wordy'
+              AND ws.is_valid = true
+              AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
+            ORDER BY ws.player_id, LOWER(ws.word), COALESCE(ws.created_at, m.ended_at) ASC, ws.id ASC
+        )
+        SELECT word, length, player_id, username, achieved_at
+        FROM deduped
+        ORDER BY length DESC, achieved_at ASC, word ASC, id ASC
+        LIMIT 5"
+    )
+    .select_as()
+    .await?;
+
+    let top_longest_words = longest_rows
+        .into_iter()
+        .enumerate()
+        .map(|(idx, row)| WordyLongestWordRow {
+            rank: idx + 1,
+            word: row.word,
+            length: row.length.max(0) as u32,
+            player_id: row.player_id as u64,
+            username: row.username,
+            achieved_at: row.achieved_at.to_string(),
+        })
+        .collect();
+
+    Ok(WordyStatsView {
+        summary: WordySummary {
+            total_matches,
+            total_submissions,
+            total_valid_submissions,
+            avg_valid_word_length: round_1dp(sub_summary.avg_valid_word_length),
+            valid_accuracy_pct: pct(total_valid_submissions, total_submissions),
+        },
+        leaderboard,
+        top_longest_words,
+    })
+}
+
+pub async fn pusoy_dos_stats(period: StatsPeriod) -> laravel::Result<PusoyDosStatsView> {
+    let (is_all, start, end) = period_window(period)?;
+
+    let summary_row: PusoyDosSummaryDbRow = db::query!(
+        "WITH completed_matches AS (
+            SELECT m.id, m.state
+            FROM matches m
+            WHERE m.status = 'completed'
+              AND m.game = 'pusoy_dos'
+              AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
+        ),
+        loss_standings AS (
+            SELECT (entry->>'cards_remaining')::integer AS cards_remaining
+            FROM completed_matches cm
+            CROSS JOIN LATERAL jsonb_array_elements(
+                CASE
+                    WHEN jsonb_typeof(cm.state->'public'->'standings') = 'array'
+                    THEN cm.state->'public'->'standings'
+                    ELSE '[]'::jsonb
+                END
+            ) AS entry
+            WHERE entry->>'outcome' = 'loss'
+              AND jsonb_typeof(entry->'cards_remaining') = 'number'
+        )
+        SELECT
+            (SELECT COUNT(*)::bigint FROM completed_matches) AS total_matches,
+            (SELECT COUNT(*)::bigint
+             FROM pusoy_dos_hands h
+             INNER JOIN completed_matches cm ON cm.id = h.match_id) AS total_five_card_hands,
+            (SELECT COALESCE(AVG(cards_remaining), 0)::double precision FROM loss_standings) AS avg_cards_remaining_on_loss"
+    )
+    .select_one_as()
+    .await?
+    .unwrap_or(PusoyDosSummaryDbRow {
+        total_matches: 0,
+        total_five_card_hands: 0,
+        avg_cards_remaining_on_loss: 0.0,
+    });
+
+    let leaderboard_rows: Vec<PusoyDosLeaderboardDbRow> = db::query!(
+        "WITH player_matches AS (
+            SELECT
+                p.id AS player_id,
+                p.username,
+                COUNT(DISTINCT m.id)::bigint AS matches_played,
+                COUNT(DISTINCT CASE WHEN m.winner_player_id = p.id THEN m.id END)::bigint AS wins
+            FROM seats s
+            INNER JOIN matches m ON m.id = s.match_id
+            INNER JOIN players p ON p.id = s.player_id
+            WHERE m.status = 'completed'
+              AND m.game = 'pusoy_dos'
+              AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
+            GROUP BY p.id, p.username
+        ),
+        player_losses AS (
+            SELECT
+                (entry->>'player_id')::bigint AS player_id,
+                AVG((entry->>'cards_remaining')::integer)::double precision AS avg_cards_remaining_on_loss
+            FROM matches m
+            CROSS JOIN LATERAL jsonb_array_elements(
+                CASE
+                    WHEN jsonb_typeof(m.state->'public'->'standings') = 'array'
+                    THEN m.state->'public'->'standings'
+                    ELSE '[]'::jsonb
+                END
+            ) AS entry
+            WHERE m.status = 'completed'
+              AND m.game = 'pusoy_dos'
+              AND entry->>'outcome' = 'loss'
+              AND jsonb_typeof(entry->'cards_remaining') = 'number'
+              AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
+            GROUP BY (entry->>'player_id')::bigint
+        )
+        SELECT
+            pm.player_id,
+            pm.username,
+            pm.matches_played,
+            pm.wins,
+            COALESCE(pl.avg_cards_remaining_on_loss, 0)::double precision AS avg_cards_remaining_on_loss
+        FROM player_matches pm
+        LEFT JOIN player_losses pl ON pl.player_id = pm.player_id
+        ORDER BY
+            pm.wins DESC,
+            CASE
+                WHEN pm.matches_played > 0
+                THEN pm.wins::double precision / pm.matches_played::double precision
+                ELSE 0
+            END DESC,
+            COALESCE(pl.avg_cards_remaining_on_loss, 999) ASC,
+            pm.username ASC"
+    )
+    .select_as()
+    .await?;
+
+    let leaderboard = leaderboard_rows
+        .into_iter()
+        .enumerate()
+        .map(|(idx, row)| {
+            let matches_played = row.matches_played.max(0) as u64;
+            let wins = row.wins.max(0) as u64;
+            PusoyDosLeaderboardRow {
+                rank: idx + 1,
+                player_id: row.player_id as u64,
+                username: row.username,
+                matches_played,
+                wins,
+                win_rate: pct(wins, matches_played),
+                avg_cards_remaining_on_loss: round_1dp(row.avg_cards_remaining_on_loss),
+            }
+        })
+        .collect();
+
+    let best_hand_rows: Vec<PusoyDosBestHandDbRow> = db::query!(
+        "SELECT
+            h.id,
+            h.category,
+            h.rank_score,
+            h.cards,
+            h.player_id,
+            p.username,
+            COALESCE(h.created_at, m.ended_at) AS achieved_at
+        FROM pusoy_dos_hands h
+        INNER JOIN matches m ON m.id = h.match_id
+        INNER JOIN players p ON p.id = h.player_id
+        WHERE m.status = 'completed'
+          AND m.game = 'pusoy_dos'
+          AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
+        ORDER BY h.rank_score DESC, COALESCE(h.created_at, m.ended_at) ASC, h.id ASC
+        LIMIT 5"
+    )
+    .select_as()
+    .await?;
+
+    let top_best_hands = best_hand_rows
+        .into_iter()
+        .enumerate()
+        .map(|(idx, row)| PusoyDosBestHandRow {
             id: row.id as u64,
             rank: idx + 1,
-            kind: row.kind,
-            size: row.size,
+            category_label: pusoy_dos_category_label(&row.category),
+            category: row.category,
+            rank_score: row.rank_score,
             cards: row.cards,
             player_id: row.player_id as u64,
             username: row.username,
             achieved_at: row.achieved_at.to_string(),
         })
-        .collect()
+        .collect();
+
+    Ok(PusoyDosStatsView {
+        summary: PusoyDosSummary {
+            total_matches: summary_row.total_matches.max(0) as u64,
+            total_five_card_hands: summary_row.total_five_card_hands.max(0) as u64,
+            avg_cards_remaining_on_loss: round_1dp(summary_row.avg_cards_remaining_on_loss),
+        },
+        leaderboard,
+        top_best_hands,
+    })
 }
 
 pub async fn tongits_stats(period: StatsPeriod) -> laravel::Result<TongitsStatsView> {
@@ -736,512 +935,6 @@ pub async fn tongits_stats(period: StatsPeriod) -> laravel::Result<TongitsStatsV
         best_sets: map_best_meld_rows(best_set_rows),
         longest_runs: map_best_meld_rows(longest_run_rows),
     })
-}
-
-fn pusoy_dos_category_label(category: &str) -> &'static str {
-    match category {
-        "straight" => "Straight",
-        "flush" => "Flush",
-        "full_house" => "Full House",
-        "four_of_a_kind" => "Four of a Kind",
-        "straight_flush" => "Straight Flush",
-        "royal_flush" => "Royal Flush",
-        _ => "Five-Card Hand",
-    }
-}
-
-pub async fn pusoy_dos_stats(period: StatsPeriod) -> laravel::Result<PusoyDosStatsView> {
-    let (is_all, start, end) = period_window(period)?;
-
-    let summary_row: PusoyDosSummaryDbRow = db::query!(
-        "WITH completed_matches AS (
-            SELECT m.id, m.state
-            FROM matches m
-            WHERE m.status = 'completed'
-              AND m.game = 'pusoy_dos'
-              AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
-        ),
-        loss_standings AS (
-            SELECT (entry->>'cards_remaining')::integer AS cards_remaining
-            FROM completed_matches cm
-            CROSS JOIN LATERAL jsonb_array_elements(
-                CASE
-                    WHEN jsonb_typeof(cm.state->'public'->'standings') = 'array'
-                    THEN cm.state->'public'->'standings'
-                    ELSE '[]'::jsonb
-                END
-            ) AS entry
-            WHERE entry->>'outcome' = 'loss'
-              AND jsonb_typeof(entry->'cards_remaining') = 'number'
-        )
-        SELECT
-            (SELECT COUNT(*)::bigint FROM completed_matches) AS total_matches,
-            (SELECT COUNT(*)::bigint
-             FROM pusoy_dos_hands h
-             INNER JOIN completed_matches cm ON cm.id = h.match_id) AS total_five_card_hands,
-            (SELECT COALESCE(AVG(cards_remaining), 0)::double precision FROM loss_standings) AS avg_cards_remaining_on_loss"
-    )
-    .select_one_as()
-    .await?
-    .unwrap_or(PusoyDosSummaryDbRow {
-        total_matches: 0,
-        total_five_card_hands: 0,
-        avg_cards_remaining_on_loss: 0.0,
-    });
-
-    let leaderboard_rows: Vec<PusoyDosLeaderboardDbRow> = db::query!(
-        "WITH player_matches AS (
-            SELECT
-                p.id AS player_id,
-                p.username,
-                COUNT(DISTINCT m.id)::bigint AS matches_played,
-                COUNT(DISTINCT CASE WHEN m.winner_player_id = p.id THEN m.id END)::bigint AS wins
-            FROM seats s
-            INNER JOIN matches m ON m.id = s.match_id
-            INNER JOIN players p ON p.id = s.player_id
-            WHERE m.status = 'completed'
-              AND m.game = 'pusoy_dos'
-              AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
-            GROUP BY p.id, p.username
-        ),
-        player_losses AS (
-            SELECT
-                (entry->>'player_id')::bigint AS player_id,
-                AVG((entry->>'cards_remaining')::integer)::double precision AS avg_cards_remaining_on_loss
-            FROM matches m
-            CROSS JOIN LATERAL jsonb_array_elements(
-                CASE
-                    WHEN jsonb_typeof(m.state->'public'->'standings') = 'array'
-                    THEN m.state->'public'->'standings'
-                    ELSE '[]'::jsonb
-                END
-            ) AS entry
-            WHERE m.status = 'completed'
-              AND m.game = 'pusoy_dos'
-              AND entry->>'outcome' = 'loss'
-              AND jsonb_typeof(entry->'cards_remaining') = 'number'
-              AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
-            GROUP BY (entry->>'player_id')::bigint
-        )
-        SELECT
-            pm.player_id,
-            pm.username,
-            pm.matches_played,
-            pm.wins,
-            COALESCE(pl.avg_cards_remaining_on_loss, 0)::double precision AS avg_cards_remaining_on_loss
-        FROM player_matches pm
-        LEFT JOIN player_losses pl ON pl.player_id = pm.player_id
-        ORDER BY
-            pm.wins DESC,
-            CASE
-                WHEN pm.matches_played > 0
-                THEN pm.wins::double precision / pm.matches_played::double precision
-                ELSE 0
-            END DESC,
-            COALESCE(pl.avg_cards_remaining_on_loss, 999) ASC,
-            pm.username ASC"
-    )
-    .select_as()
-    .await?;
-
-    let leaderboard = leaderboard_rows
-        .into_iter()
-        .enumerate()
-        .map(|(idx, row)| {
-            let matches_played = row.matches_played.max(0) as u64;
-            let wins = row.wins.max(0) as u64;
-            PusoyDosLeaderboardRow {
-                rank: idx + 1,
-                player_id: row.player_id as u64,
-                username: row.username,
-                matches_played,
-                wins,
-                win_rate: pct(wins, matches_played),
-                avg_cards_remaining_on_loss: round_1dp(row.avg_cards_remaining_on_loss),
-            }
-        })
-        .collect();
-
-    let best_hand_rows: Vec<PusoyDosBestHandDbRow> = db::query!(
-        "SELECT
-            h.id,
-            h.category,
-            h.rank_score,
-            h.cards,
-            h.player_id,
-            p.username,
-            COALESCE(h.created_at, m.ended_at) AS achieved_at
-        FROM pusoy_dos_hands h
-        INNER JOIN matches m ON m.id = h.match_id
-        INNER JOIN players p ON p.id = h.player_id
-        WHERE m.status = 'completed'
-          AND m.game = 'pusoy_dos'
-          AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
-        ORDER BY h.rank_score DESC, COALESCE(h.created_at, m.ended_at) ASC, h.id ASC
-        LIMIT 5"
-    )
-    .select_as()
-    .await?;
-
-    let top_best_hands = best_hand_rows
-        .into_iter()
-        .enumerate()
-        .map(|(idx, row)| PusoyDosBestHandRow {
-            id: row.id as u64,
-            rank: idx + 1,
-            category_label: pusoy_dos_category_label(&row.category),
-            category: row.category,
-            rank_score: row.rank_score,
-            cards: row.cards,
-            player_id: row.player_id as u64,
-            username: row.username,
-            achieved_at: row.achieved_at.to_string(),
-        })
-        .collect();
-
-    Ok(PusoyDosStatsView {
-        summary: PusoyDosSummary {
-            total_matches: summary_row.total_matches.max(0) as u64,
-            total_five_card_hands: summary_row.total_five_card_hands.max(0) as u64,
-            avg_cards_remaining_on_loss: round_1dp(summary_row.avg_cards_remaining_on_loss),
-        },
-        leaderboard,
-        top_best_hands,
-    })
-}
-
-pub async fn wordy_stats(period: StatsPeriod) -> laravel::Result<WordyStatsView> {
-    let (is_all, start, end) = period_window(period)?;
-
-    let total_matches = db::query!(
-        "SELECT COUNT(*)::bigint
-        FROM matches m
-        WHERE m.status = 'completed'
-          AND m.game = 'wordy'
-          AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))"
-    )
-    .scalar::<i64>()
-    .await?
-    .unwrap_or(0)
-    .max(0) as u64;
-
-    let sub_summary: WordySummaryDbRow = db::query!(
-        "SELECT
-            COUNT(ws.id)::bigint AS total_submissions,
-            COUNT(CASE WHEN ws.is_valid THEN 1 END)::bigint AS total_valid_submissions,
-            COALESCE(AVG(ws.length) FILTER (WHERE ws.is_valid), 0)::double precision AS avg_valid_word_length
-        FROM wordy_submissions ws
-        INNER JOIN matches m ON m.id = ws.match_id
-        WHERE m.status = 'completed'
-          AND m.game = 'wordy'
-          AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))"
-    )
-    .select_one_as()
-    .await?
-    .unwrap_or(WordySummaryDbRow {
-        total_submissions: 0,
-        total_valid_submissions: 0,
-        avg_valid_word_length: 0.0,
-    });
-
-    let total_submissions = sub_summary.total_submissions.max(0) as u64;
-    let total_valid_submissions = sub_summary.total_valid_submissions.max(0) as u64;
-
-    let leaderboard_rows: Vec<WordyLeaderboardDbRow> = db::query!(
-        "WITH player_matches AS (
-            SELECT
-                p.id AS player_id,
-                p.username,
-                COUNT(DISTINCT m.id)::bigint AS matches_played,
-                COUNT(DISTINCT CASE WHEN m.winner_player_id = p.id THEN m.id END)::bigint AS match_wins
-            FROM seats s
-            INNER JOIN matches m ON m.id = s.match_id
-            INNER JOIN players p ON p.id = s.player_id
-            WHERE m.status = 'completed'
-              AND m.game = 'wordy'
-              AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
-            GROUP BY p.id, p.username
-        ),
-        player_subs AS (
-            SELECT
-                ws.player_id,
-                COUNT(CASE WHEN ws.is_winner THEN 1 END)::bigint AS round_wins,
-                COUNT(CASE WHEN ws.is_valid THEN 1 END)::bigint AS valid_submissions,
-                COUNT(ws.id)::bigint AS total_submissions,
-                COALESCE(AVG(ws.length) FILTER (WHERE ws.is_valid), 0)::double precision AS avg_valid_word_length
-            FROM wordy_submissions ws
-            INNER JOIN matches m ON m.id = ws.match_id
-            WHERE m.status = 'completed'
-              AND m.game = 'wordy'
-              AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
-            GROUP BY ws.player_id
-        )
-        SELECT
-            pm.player_id,
-            pm.username,
-            pm.matches_played,
-            pm.match_wins,
-            COALESCE(ps.round_wins, 0)::bigint AS round_wins,
-            COALESCE(ps.valid_submissions, 0)::bigint AS valid_submissions,
-            COALESCE(ps.total_submissions, 0)::bigint AS total_submissions,
-            COALESCE(ps.avg_valid_word_length, 0)::double precision AS avg_valid_word_length
-        FROM player_matches pm
-        LEFT JOIN player_subs ps ON ps.player_id = pm.player_id
-        ORDER BY
-            pm.match_wins DESC,
-            COALESCE(ps.round_wins, 0) DESC,
-            COALESCE(ps.avg_valid_word_length, 0) DESC,
-            pm.username ASC"
-    )
-    .select_as()
-    .await?;
-
-    let leaderboard = leaderboard_rows
-        .into_iter()
-        .enumerate()
-        .map(|(idx, row)| {
-            let valid_submissions = row.valid_submissions.max(0) as u64;
-            let total_submissions = row.total_submissions.max(0) as u64;
-            WordyLeaderboardRow {
-                rank: idx + 1,
-                player_id: row.player_id as u64,
-                username: row.username,
-                match_wins: row.match_wins.max(0) as u64,
-                matches_played: row.matches_played.max(0) as u64,
-                round_wins: row.round_wins.max(0) as u64,
-                valid_submissions,
-                total_submissions,
-                avg_valid_word_length: round_1dp(row.avg_valid_word_length),
-                valid_accuracy_pct: pct(valid_submissions, total_submissions),
-            }
-        })
-        .collect();
-
-    let longest_rows: Vec<WordyLongestWordDbRow> = db::query!(
-        "WITH deduped AS (
-            SELECT DISTINCT ON (ws.player_id, LOWER(ws.word))
-                ws.id,
-                LOWER(ws.word) AS word,
-                ws.length,
-                ws.player_id,
-                p.username,
-                COALESCE(ws.created_at, m.ended_at) AS achieved_at
-            FROM wordy_submissions ws
-            INNER JOIN matches m ON m.id = ws.match_id
-            INNER JOIN players p ON p.id = ws.player_id
-            WHERE m.status = 'completed'
-              AND m.game = 'wordy'
-              AND ws.is_valid = true
-              AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
-            ORDER BY ws.player_id, LOWER(ws.word), COALESCE(ws.created_at, m.ended_at) ASC, ws.id ASC
-        )
-        SELECT word, length, player_id, username, achieved_at
-        FROM deduped
-        ORDER BY length DESC, achieved_at ASC, word ASC, id ASC
-        LIMIT 5"
-    )
-    .select_as()
-    .await?;
-
-    let top_longest_words = longest_rows
-        .into_iter()
-        .enumerate()
-        .map(|(idx, row)| WordyLongestWordRow {
-            rank: idx + 1,
-            word: row.word,
-            length: row.length.max(0) as u32,
-            player_id: row.player_id as u64,
-            username: row.username,
-            achieved_at: row.achieved_at.to_string(),
-        })
-        .collect();
-
-    Ok(WordyStatsView {
-        summary: WordySummary {
-            total_matches,
-            total_submissions,
-            total_valid_submissions,
-            avg_valid_word_length: round_1dp(sub_summary.avg_valid_word_length),
-            valid_accuracy_pct: pct(total_valid_submissions, total_submissions),
-        },
-        leaderboard,
-        top_longest_words,
-    })
-}
-
-pub async fn overall_stats(period: StatsPeriod) -> laravel::Result<OverallStatsView> {
-    let (is_all, start, end) = period_window(period)?;
-
-    let summary_row: OverallSummaryRow = db::query!(
-        "SELECT
-            COUNT(DISTINCT m.id)::bigint AS total_matches,
-            COUNT(DISTINCT s.player_id)::bigint AS active_players,
-            COUNT(DISTINCT CASE WHEN m.game = 'wordy' THEN m.id END)::bigint AS wordy_matches,
-            COUNT(DISTINCT CASE WHEN m.game = 'pusoy_dos' THEN m.id END)::bigint AS pusoy_dos_matches,
-            COUNT(DISTINCT CASE WHEN m.game = 'tongits' THEN m.id END)::bigint AS tongits_matches
-        FROM matches m
-        LEFT JOIN seats s ON s.match_id = m.id
-        WHERE m.status = 'completed'
-          AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))"
-    )
-    .select_one_as()
-    .await?
-    .unwrap_or(OverallSummaryRow {
-        total_matches: 0,
-        active_players: 0,
-        wordy_matches: 0,
-        pusoy_dos_matches: 0,
-        tongits_matches: 0,
-    });
-
-    let leaderboard_rows: Vec<OverallLeaderboardDbRow> = db::query!(
-        "SELECT
-            p.id AS player_id,
-            p.username,
-            COUNT(DISTINCT m.id)::bigint AS matches_played,
-            COUNT(DISTINCT CASE WHEN m.winner_player_id = p.id THEN m.id END)::bigint AS wins
-        FROM seats s
-        INNER JOIN matches m ON m.id = s.match_id
-        INNER JOIN players p ON p.id = s.player_id
-        WHERE m.status = 'completed'
-          AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
-        GROUP BY p.id, p.username
-        ORDER BY
-            wins DESC,
-            CASE
-                WHEN COUNT(DISTINCT m.id) > 0
-                THEN COUNT(DISTINCT CASE WHEN m.winner_player_id = p.id THEN m.id END)::double precision
-                     / COUNT(DISTINCT m.id)::double precision
-                ELSE 0
-            END DESC,
-            matches_played DESC,
-            p.username ASC"
-    )
-    .select_as()
-    .await?;
-
-    let leaderboard = leaderboard_rows
-        .into_iter()
-        .enumerate()
-        .map(|(idx, row)| {
-            let matches_played = row.matches_played.max(0) as u64;
-            let wins = row.wins.max(0) as u64;
-            OverallLeaderboardRow {
-                rank: idx + 1,
-                player_id: row.player_id as u64,
-                username: row.username,
-                matches_played,
-                wins,
-                win_rate: pct(wins, matches_played),
-            }
-        })
-        .collect();
-
-    let recent_matches = recent_completed_matches(period, None).await?;
-
-    Ok(OverallStatsView {
-        summary: OverallSummary {
-            total_matches: summary_row.total_matches.max(0) as u64,
-            active_players: summary_row.active_players.max(0) as u64,
-            wordy_matches: summary_row.wordy_matches.max(0) as u64,
-            pusoy_dos_matches: summary_row.pusoy_dos_matches.max(0) as u64,
-            tongits_matches: summary_row.tongits_matches.max(0) as u64,
-        },
-        leaderboard,
-        recent_matches,
-    })
-}
-
-pub async fn recent_completed_matches(
-    period: StatsPeriod,
-    player_id: Option<u64>,
-) -> laravel::Result<Vec<RecentMatchView>> {
-    let (is_all, start, end) = period_window(period)?;
-    let filter_player = player_id.is_some();
-    let target_player_id = player_id.unwrap_or(0) as i64;
-
-    let matches: Vec<RecentMatchDbRow> = db::query!(
-        "SELECT
-            m.id,
-            m.game,
-            r.code AS room_code,
-            m.winner_player_id,
-            wp.username AS winner_username,
-            COALESCE(m.ended_at, m.updated_at) AS ended_at
-        FROM matches m
-        INNER JOIN rooms r ON r.id = m.room_id
-        LEFT JOIN players wp ON wp.id = m.winner_player_id
-        WHERE m.status = 'completed'
-          AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
-          AND (NOT {filter_player} OR EXISTS (
-              SELECT 1 FROM seats s2
-              WHERE s2.match_id = m.id AND s2.player_id = {target_player_id}
-          ))
-        ORDER BY COALESCE(m.ended_at, m.updated_at) DESC, m.id DESC
-        LIMIT {RECENT_MATCHES_LIMIT}"
-    )
-    .select_as()
-    .await?;
-
-    if matches.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let match_ids: Vec<i64> = matches.iter().map(|m| m.id).collect();
-    let seat_rows: Vec<MatchSeatDbRow> = db::query!(
-        "SELECT
-            s.match_id,
-            s.player_id,
-            p.username,
-            s.placement,
-            s.outcome
-        FROM seats s
-        INNER JOIN players p ON p.id = s.player_id
-        WHERE s.match_id IN ({...match_ids})
-        ORDER BY s.match_id, COALESCE(s.placement, 999) ASC, s.seat_order ASC"
-    )
-    .select_as()
-    .await?;
-
-    let mut seats_by_match: HashMap<i64, Vec<MatchSeatDbRow>> = HashMap::new();
-    for seat in seat_rows {
-        seats_by_match.entry(seat.match_id).or_default().push(seat);
-    }
-
-    Ok(matches
-        .into_iter()
-        .map(|m| {
-            let game = parse_game_kind(&m.game);
-            let winner_id = m.winner_player_id.map(|id| id as u64);
-            let players: Vec<MatchPlayerSummary> = seats_by_match
-                .remove(&m.id)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|s| {
-                    let pid = s.player_id as u64;
-                    MatchPlayerSummary {
-                        player_id: pid,
-                        username: s.username,
-                        placement: s.placement,
-                        outcome: s.outcome,
-                        is_winner: winner_id == Some(pid),
-                    }
-                })
-                .collect();
-            let player_count = players.len();
-            RecentMatchView {
-                id: m.id as u64,
-                game,
-                game_label: game.label(),
-                room_code: m.room_code,
-                winner_id,
-                winner_username: m.winner_username,
-                player_count,
-                ended_at: m.ended_at.to_string(),
-                players,
-            }
-        })
-        .collect())
 }
 
 pub async fn player_profile_stats(player_id: u64, period: StatsPeriod) -> laravel::Result<PlayerProfileStats> {
@@ -1529,10 +1222,317 @@ pub async fn player_profile_stats(player_id: u64, period: StatsPeriod) -> larave
     })
 }
 
+pub async fn recent_completed_matches(
+    period: StatsPeriod,
+    player_id: Option<u64>,
+) -> laravel::Result<Vec<RecentMatchView>> {
+    let (is_all, start, end) = period_window(period)?;
+    let filter_player = player_id.is_some();
+    let target_player_id = player_id.unwrap_or(0) as i64;
+
+    let matches: Vec<RecentMatchDbRow> = db::query!(
+        "SELECT
+            m.id,
+            m.game,
+            r.code AS room_code,
+            m.winner_player_id,
+            wp.username AS winner_username,
+            COALESCE(m.ended_at, m.updated_at) AS ended_at
+        FROM matches m
+        INNER JOIN rooms r ON r.id = m.room_id
+        LEFT JOIN players wp ON wp.id = m.winner_player_id
+        WHERE m.status = 'completed'
+          AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
+          AND (NOT {filter_player} OR EXISTS (
+              SELECT 1 FROM seats s2
+              WHERE s2.match_id = m.id AND s2.player_id = {target_player_id}
+          ))
+        ORDER BY COALESCE(m.ended_at, m.updated_at) DESC, m.id DESC
+        LIMIT {RECENT_MATCHES_LIMIT}"
+    )
+    .select_as()
+    .await?;
+
+    if matches.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let match_ids: Vec<i64> = matches.iter().map(|m| m.id).collect();
+    let seat_rows: Vec<MatchSeatDbRow> = db::query!(
+        "SELECT
+            s.match_id,
+            s.player_id,
+            p.username,
+            s.placement,
+            s.outcome
+        FROM seats s
+        INNER JOIN players p ON p.id = s.player_id
+        WHERE s.match_id IN ({...match_ids})
+        ORDER BY s.match_id, COALESCE(s.placement, 999) ASC, s.seat_order ASC"
+    )
+    .select_as()
+    .await?;
+
+    let mut seats_by_match: HashMap<i64, Vec<MatchSeatDbRow>> = HashMap::new();
+    for seat in seat_rows {
+        seats_by_match.entry(seat.match_id).or_default().push(seat);
+    }
+
+    Ok(matches
+        .into_iter()
+        .map(|m| {
+            let game = parse_game_kind(&m.game);
+            let winner_id = m.winner_player_id.map(|id| id as u64);
+            let players: Vec<MatchPlayerSummary> = seats_by_match
+                .remove(&m.id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| {
+                    let pid = s.player_id as u64;
+                    MatchPlayerSummary {
+                        player_id: pid,
+                        username: s.username,
+                        placement: s.placement,
+                        outcome: s.outcome,
+                        is_winner: winner_id == Some(pid),
+                    }
+                })
+                .collect();
+            let player_count = players.len();
+            RecentMatchView {
+                id: m.id as u64,
+                game,
+                game_label: game.label(),
+                room_code: m.room_code,
+                winner_id,
+                winner_username: m.winner_username,
+                player_count,
+                ended_at: m.ended_at.to_string(),
+                players,
+            }
+        })
+        .collect())
+}
+
 pub fn parse_game_kind(raw: &str) -> GameKind {
     match raw {
         "pusoy_dos" => GameKind::PusoyDos,
         "tongits" => GameKind::Tongits,
         _ => GameKind::Wordy,
+    }
+}
+
+#[derive(Debug, db::FromRow)]
+struct OverallSummaryRow {
+    total_matches: i64,
+    active_players: i64,
+    wordy_matches: i64,
+    pusoy_dos_matches: i64,
+    tongits_matches: i64,
+}
+
+#[derive(Debug, db::FromRow)]
+struct OverallLeaderboardDbRow {
+    player_id: i64,
+    username: String,
+    matches_played: i64,
+    wins: i64,
+}
+
+#[derive(Debug, db::FromRow)]
+struct RecentMatchDbRow {
+    id: i64,
+    game: String,
+    room_code: String,
+    winner_player_id: Option<i64>,
+    winner_username: Option<String>,
+    ended_at: Timestamp,
+}
+
+#[derive(Debug, db::FromRow)]
+struct MatchSeatDbRow {
+    match_id: i64,
+    player_id: i64,
+    username: String,
+    placement: Option<i32>,
+    outcome: Option<String>,
+}
+
+#[derive(Debug, db::FromRow)]
+struct WordySummaryDbRow {
+    total_submissions: i64,
+    total_valid_submissions: i64,
+    avg_valid_word_length: f64,
+}
+
+#[derive(Debug, db::FromRow)]
+struct WordyLeaderboardDbRow {
+    player_id: i64,
+    username: String,
+    matches_played: i64,
+    match_wins: i64,
+    round_wins: i64,
+    valid_submissions: i64,
+    total_submissions: i64,
+    avg_valid_word_length: f64,
+}
+
+#[derive(Debug, db::FromRow)]
+struct WordyLongestWordDbRow {
+    word: String,
+    length: i32,
+    player_id: i64,
+    username: String,
+    achieved_at: Timestamp,
+}
+
+#[derive(Debug, db::FromRow)]
+struct PusoyDosSummaryDbRow {
+    total_matches: i64,
+    total_five_card_hands: i64,
+    avg_cards_remaining_on_loss: f64,
+}
+
+#[derive(Debug, db::FromRow)]
+struct PusoyDosLeaderboardDbRow {
+    player_id: i64,
+    username: String,
+    matches_played: i64,
+    wins: i64,
+    avg_cards_remaining_on_loss: f64,
+}
+
+#[derive(Debug, db::FromRow)]
+struct PusoyDosBestHandDbRow {
+    id: i64,
+    category: String,
+    rank_score: i64,
+    cards: serde_json::Value,
+    player_id: i64,
+    username: String,
+    achieved_at: Timestamp,
+}
+
+#[derive(Debug, db::FromRow)]
+struct TongitsSummaryDbRow {
+    total_matches: i64,
+    total_tongits_wins: i64,
+    total_fight_wins: i64,
+    total_burns: i64,
+    fastest_tongits_turns: Option<i32>,
+}
+
+#[derive(Debug, db::FromRow)]
+struct TongitsLeaderboardDbRow {
+    player_id: i64,
+    username: String,
+    matches_played: i64,
+    match_wins: i64,
+    tongits_wins: i64,
+    fight_wins: i64,
+    stock_out_wins: i64,
+    times_burned: i64,
+}
+
+#[derive(Debug, db::FromRow)]
+struct TongitsStreakDbRow {
+    player_id: i64,
+    is_win: bool,
+}
+
+#[derive(Debug, db::FromRow)]
+struct TongitsFastestWinDbRow {
+    match_id: i64,
+    turn_count: i32,
+    player_id: i64,
+    username: String,
+    achieved_at: Timestamp,
+}
+
+#[derive(Debug, db::FromRow)]
+struct TongitsBestMeldDbRow {
+    id: i64,
+    kind: String,
+    size: i32,
+    cards: serde_json::Value,
+    player_id: i64,
+    username: String,
+    achieved_at: Timestamp,
+}
+
+async fn tongits_longest_win_streaks(
+    period: StatsPeriod,
+    player_id: Option<u64>,
+) -> laravel::Result<HashMap<i64, u64>> {
+    let (is_all, start, end) = period_window(period)?;
+    let filter_player = player_id.is_some();
+    let target_player_id = player_id.unwrap_or(0) as i64;
+
+    let rows: Vec<TongitsStreakDbRow> = db::query!(
+        "SELECT
+            ordered.player_id,
+            ordered.is_win
+        FROM (
+            SELECT DISTINCT
+                s.player_id,
+                m.id AS match_id,
+                COALESCE(m.winner_player_id = s.player_id, false) AS is_win,
+                COALESCE(m.ended_at, m.updated_at) AS match_time
+            FROM seats s
+            INNER JOIN matches m ON m.id = s.match_id
+            WHERE m.status = 'completed'
+              AND m.game = 'tongits'
+              AND ({is_all} OR (m.ended_at >= {start} AND m.ended_at < {end}))
+              AND (NOT {filter_player} OR s.player_id = {target_player_id})
+        ) ordered
+        ORDER BY ordered.player_id ASC, ordered.match_time ASC, ordered.match_id ASC"
+    )
+    .select_as()
+    .await?;
+
+    let mut current_streaks: HashMap<i64, u64> = HashMap::new();
+    let mut best_streaks: HashMap<i64, u64> = HashMap::new();
+
+    for row in rows {
+        let current = current_streaks.entry(row.player_id).or_insert(0);
+        let best = best_streaks.entry(row.player_id).or_insert(0);
+        if row.is_win {
+            *current += 1;
+            if *current > *best {
+                *best = *current;
+            }
+        } else {
+            *current = 0;
+        }
+    }
+
+    Ok(best_streaks)
+}
+
+fn map_best_meld_rows(rows: Vec<TongitsBestMeldDbRow>) -> Vec<TongitsBestMeldRow> {
+    rows.into_iter()
+        .enumerate()
+        .map(|(idx, row)| TongitsBestMeldRow {
+            id: row.id as u64,
+            rank: idx + 1,
+            kind: row.kind,
+            size: row.size,
+            cards: row.cards,
+            player_id: row.player_id as u64,
+            username: row.username,
+            achieved_at: row.achieved_at.to_string(),
+        })
+        .collect()
+}
+
+fn pusoy_dos_category_label(category: &str) -> &'static str {
+    match category {
+        "straight" => "Straight",
+        "flush" => "Flush",
+        "full_house" => "Full House",
+        "four_of_a_kind" => "Four of a Kind",
+        "straight_flush" => "Straight Flush",
+        "royal_flush" => "Royal Flush",
+        _ => "Five-Card Hand",
     }
 }

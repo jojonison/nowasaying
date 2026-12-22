@@ -622,3 +622,59 @@ fn ace_low_suited_two_to_six_beats_suited_broadway_and_ranks_higher() {
     assert!(can_beat(&rf_broadway, &sf_two_six_ah, &ace_high));
     assert!(rf_broadway.rank_score() > sf_two_six_ah.rank_score());
 }
+
+#[test]
+fn forfeit_on_already_finished_seat_is_ignored_and_preserves_winner_outcome() {
+    let rules = PusoyDosRules {
+        end_mode: EndMode::PlayToLast,
+        ..default_rules()
+    };
+    let seats = [
+        SeatSnapshot {
+            id: 1,
+            player_id: 10,
+            status: SeatStatus::Active,
+        },
+        SeatSnapshot {
+            id: 2,
+            player_id: 20,
+            status: SeatStatus::Active,
+        },
+        SeatSnapshot {
+            id: 3,
+            player_id: 30,
+            status: SeatStatus::Active,
+        },
+    ];
+    let mut state = deal_game(&[1, 2, 3], standard_deck(), &rules).unwrap();
+    state.private.hands.insert(1, cards(&["3C"]));
+    state.private.hands.insert(2, cards(&["4S", "5S"]));
+    state.private.hands.insert(3, cards(&["6H", "7H"]));
+    state.public.opening_card = cards(&["3C"])[0];
+    state.public.must_include_card = Some(cards(&["3C"])[0]);
+    state.public.current_seat_id = Some(1);
+    state.public.control_seat_id = Some(1);
+
+    let out1 = apply_play(state, &seats, 1, &cards(&["3C"])).unwrap();
+    assert!(!out1.completed);
+    assert_eq!(out1.state.public.finished_seat_ids, vec![1]);
+
+    // Skipping or forfeiting an already-finished seat must be ignored.
+    let (after_skip, skip_cleared) = apply_skip(out1.state.clone(), &seats, 1);
+    assert!(!skip_cleared);
+    assert_eq!(after_skip, out1.state);
+
+    let after_forfeit = apply_forfeit(out1.state.clone(), &seats, 1);
+    assert!(!after_forfeit.completed);
+    assert_eq!(after_forfeit.state, out1.state);
+
+    // Even defensively, completing the match with Seat 1 marked Forfeited preserves "win" for 1st finished seat.
+    let mut corrupted_seats = seats;
+    corrupted_seats[0].status = SeatStatus::Forfeited;
+    corrupted_seats[2].status = SeatStatus::Forfeited;
+    let finish_out = apply_forfeit(out1.state, &corrupted_seats, 3);
+    assert!(finish_out.completed);
+    assert_eq!(finish_out.standings[0].seat_id, 1);
+    assert_eq!(finish_out.standings[0].placement, 1);
+    assert_eq!(finish_out.standings[0].outcome, "win");
+}

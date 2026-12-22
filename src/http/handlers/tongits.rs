@@ -322,7 +322,8 @@ pub async fn persist_hand_records(match_id: u64, state: &TongitsState) -> larave
             MeldKind::Set => "set",
             MeldKind::Run => "run",
         };
-        let cards_json = serde_json::to_value(&meld.cards)
+        let owner_cards = meld.owner_cards();
+        let cards_json = serde_json::to_value(owner_cards)
             .map_err(|err| laravel::Error::msg(format!("Failed to serialize Tongits meld cards: {err}")))?;
 
         create!(TongitsMeld {
@@ -330,7 +331,7 @@ pub async fn persist_hand_records(match_id: u64, state: &TongitsState) -> larave
             player_id: owner.player_id,
             hand_number,
             kind,
-            size: meld.cards.len() as i32,
+            size: owner_cards.len() as i32,
             cards: cards_json,
         })
         .await?;
