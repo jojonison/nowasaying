@@ -78,6 +78,19 @@
         return gameState.seat_card_counts[String(seatId)] ?? 0;
     }
 
+    function seatStanding(seatId: number) {
+        return gameState.standings.find((s) => s.seat_id === seatId) ?? null;
+    }
+
+    function ordinal(n: number): string {
+        if (n === 1) return '1st';
+        if (n === 2) return '2nd';
+        if (n === 3) return '3rd';
+        return `${n}th`;
+    }
+
+    const myStanding = $derived(mySeatId !== null ? seatStanding(mySeatId) : null);
+
     function seatActionLabel(seatId: number): string | null {
         const action = gameState.seat_last_actions[String(seatId)];
         if (action === 'passed') return 'Passed';
@@ -139,6 +152,22 @@
 </script>
 
 <div class="flex flex-col gap-4">
+    <!-- Active house-rule badges -->
+    <div class="flex flex-wrap items-center gap-1.5 text-xs" aria-label="Active table rules">
+        <Badge variant="outline">
+            Flush: {gameState.rules.flush_tiebreak === 'suit_first' ? 'Suit first' : 'Rank first'}
+        </Badge>
+        <Badge variant="outline">
+            Straight: {gameState.rules.straight_order === 'ace_low' ? '2-3-4-5-6 high' : '10-J-Q-K-A high'}
+        </Badge>
+        <Badge variant={gameState.rules.bombs_enabled ? 'default' : 'outline'}>
+            Bombs: {gameState.rules.bombs_enabled ? 'On' : 'Off'}
+        </Badge>
+        <Badge variant={gameState.rules.end_mode === 'play_to_last' ? 'secondary' : 'outline'}>
+            {gameState.rules.end_mode === 'play_to_last' ? 'Play-to-Last' : 'First-Out'}
+        </Badge>
+    </div>
+
     <!-- Excluded Cards face-up bar -->
     {#if gameState.excluded_cards.length > 0}
         <div class="bg-muted/40 flex flex-col gap-2 rounded-xl border p-3">
@@ -176,10 +205,14 @@
                         <span class="truncate text-sm font-semibold">{seat.username}</span>
                     </div>
                     <div class="mt-1 flex flex-wrap items-center gap-1">
-                        {#if seat.isCurrentTurn}
+                        {#if seatStanding(seat.id)}
+                            <Badge class="h-5 bg-amber-500 px-1.5 text-[10px] text-zinc-950 hover:bg-amber-500">
+                                {ordinal(seatStanding(seat.id)?.placement ?? 0)}
+                            </Badge>
+                        {:else if seat.isCurrentTurn}
                             <Badge variant="default" class="h-5 px-1.5 text-[10px]">Turn</Badge>
                         {/if}
-                        {#if gameState.control_seat_id === seat.id && gameState.trick === null}
+                        {#if gameState.control_seat_id === seat.id && gameState.trick === null && !seatStanding(seat.id)}
                             <Badge variant="secondary" class="h-5 gap-0.5 px-1.5 text-[10px]">
                                 <Crown class="size-2.5" aria-hidden="true" />
                                 Control
@@ -187,9 +220,9 @@
                         {/if}
                         {#if seat.status === 'forfeited'}
                             <Badge variant="destructive" class="h-5 px-1.5 text-[10px]">Forfeited</Badge>
-                        {:else if seatActionLabel(seat.id) === 'Passed'}
+                        {:else if !seatStanding(seat.id) && seatActionLabel(seat.id) === 'Passed'}
                             <Badge variant="outline" class="h-5 px-1.5 text-[10px]">Passed</Badge>
-                        {:else if seatActionLabel(seat.id) === 'Skipped'}
+                        {:else if !seatStanding(seat.id) && seatActionLabel(seat.id) === 'Skipped'}
                             <Badge variant="outline" class="h-5 px-1.5 text-[10px]">Skipped</Badge>
                         {/if}
                     </div>
@@ -260,11 +293,16 @@
         {/if}
     </div>
 
-    <!-- Private Player Hand & Controls OR Spectator notice -->
+    <!-- Private Player Hand & Controls OR Exited / Spectator notice -->
     {#if isSpectator || myHand === null}
         <div class="bg-muted/40 text-muted-foreground flex items-center justify-center gap-2 rounded-xl border border-dashed p-4 text-sm">
             <Eye class="size-4" aria-hidden="true" />
             Spectating public table state. Private hands stay hidden until the next Match.
+        </div>
+    {:else if myStanding}
+        <div class="flex items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm font-medium">
+            <Crown class="size-4 text-amber-500" aria-hidden="true" />
+            You finished {ordinal(myStanding.placement)}! Watching remaining Players finish…
         </div>
     {:else}
         <div class="bg-card flex flex-col gap-3 rounded-2xl border p-3 sm:p-4">

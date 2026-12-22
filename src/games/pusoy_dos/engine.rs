@@ -404,9 +404,20 @@ pub fn classify_combo(cards: &[Card], rules: &PusoyDosRules) -> Result<Combo, Pl
     }
 }
 
-pub fn can_beat(candidate: &Combo, current: &Combo, _rules: &PusoyDosRules) -> bool {
+pub fn is_bomb(combo: &Combo) -> bool {
+    matches!(
+        combo.five_card_category(),
+        Some(FiveCardCategory::FourOfAKind | FiveCardCategory::StraightFlush | FiveCardCategory::RoyalFlush)
+    )
+}
+
+fn is_bomb_on_single_two(candidate: &Combo, current: &Combo, rules: &PusoyDosRules) -> bool {
+    rules.bombs_enabled && matches!(current, Combo::Single(c) if c.rank == Rank::Two) && is_bomb(candidate)
+}
+
+pub fn can_beat(candidate: &Combo, current: &Combo, rules: &PusoyDosRules) -> bool {
     if candidate.card_count() != current.card_count() {
-        return false;
+        return is_bomb_on_single_two(candidate, current, rules);
     }
 
     match (candidate, current) {
@@ -462,9 +473,11 @@ pub fn apply_play(
 
     let combo = classify_combo(played_cards, &rules)?;
 
+    let mut is_bomb_play = false;
     if let Some(ref trick) = state.public.trick {
         let current_combo = classify_combo(&trick.last_cards, &rules)?;
-        if combo.card_count() != current_combo.card_count() {
+        is_bomb_play = is_bomb_on_single_two(&combo, &current_combo, &rules);
+        if combo.card_count() != current_combo.card_count() && !is_bomb_play {
             return Err(PlayError::WrongCardCount {
                 expected: current_combo.card_count(),
             });
@@ -482,7 +495,11 @@ pub fn apply_play(
     state.public.must_include_card = None;
 
     let sorted_played = combo.sorted_cards();
-    let combo_label = combo.label();
+    let combo_label = if is_bomb_play {
+        format!("BOMB · {}", combo.label())
+    } else {
+        combo.label()
+    };
     let category_code = combo.category_code().to_string();
 
     let (lead_seat_id, play_count) = match state.public.trick.as_ref() {
@@ -516,24 +533,69 @@ pub fn apply_play(
     );
 
     if remaining_count == 0 {
-        state.public.finished_seat_ids.push(acting_seat_id);
-        let standings = compute_standings(seats, &state.private.hands, acting_seat_id);
-        let winner_player_id = standings.first().filter(|s| s.placement == 1).map(|s| s.player_id);
-        state.public.phase = "completed".into();
-        state.public.current_seat_id = None;
-        state.public.standings = standings.clone();
+        if !state.public.finished_seat_ids.contains(&acting_seat_id) {
+            state.public.finished_seat_ids.push(acting_seat_id);
+        }
+        let remaining_playing = seats
+            .iter()
+            .filter(|s| is_playing(s, &state.public.finished_seat_ids))
+            .count();
+
+        if rules.end_mode == EndMode::FirstOut || remaining_playing <= 1 {
+            let standings =
+                compute_standings_with_finished(seats, &state.private.hands, &state.public.finished_seat_ids);
+            let winner_player_id = standings.first().filter(|s| s.placement == 1).map(|s| s.player_id);
+            state.public.phase = "completed".into();
+            state.public.current_seat_id = None;
+            state.public.standings = standings.clone();
+
+            return Ok(PlayOutcome {
+                state,
+                combo,
+                completed: true,
+                winner_player_id,
+                standings,
+                trick_cleared: false,
+            });
+        }
+
+        let placement = state.public.finished_seat_ids.len() as i32;
+        let outcome_label = if placement == 1 { "win" } else { "loss" };
+        let player_id = seats
+            .iter()
+            .find(|s| s.id == acting_seat_id)
+            .map(|s| s.player_id)
+            .ok_or(PlayError::SeatNotFound)?;
+        state.public.standings.push(StandingEntry {
+            seat_id: acting_seat_id,
+            player_id,
+            placement,
+            outcome: outcome_label.into(),
+            cards_remaining: 0,
+            highest_card: None,
+        });
+        push_event(
+            &mut state.public.events,
+            PusoyDosActionEvent {
+                seat_id: acting_seat_id,
+                action: "finished".into(),
+                label: format!("Finished #{placement}"),
+                cards: Vec::new(),
+            },
+        );
+        state.public.current_seat_id = next_playing_seat(seats, &state.public.finished_seat_ids, acting_seat_id);
 
         return Ok(PlayOutcome {
             state,
             combo,
-            completed: true,
-            winner_player_id,
-            standings,
+            completed: false,
+            winner_player_id: None,
+            standings: Vec::new(),
             trick_cleared: false,
         });
     }
 
-    let next_seat_id = next_active_seat(seats, acting_seat_id);
+    let next_seat_id = next_playing_seat(seats, &state.public.finished_seat_ids, acting_seat_id);
     state.public.current_seat_id = next_seat_id;
 
     Ok(PlayOutcome {
@@ -586,7 +648,7 @@ pub fn apply_pass(
     let passed_set: HashSet<u64> = trick.passed_seat_ids.iter().copied().collect();
     let all_others_passed = seats
         .iter()
-        .filter(|s| s.status == SeatStatus::Active && s.id != last_seat_id)
+        .filter(|s| is_playing(s, &state.public.finished_seat_ids) && s.id != last_seat_id)
         .all(|s| passed_set.contains(&s.id));
 
     if all_others_passed {
@@ -594,7 +656,7 @@ pub fn apply_pass(
         return Ok((state, true));
     }
 
-    state.public.current_seat_id = next_active_seat(seats, acting_seat_id);
+    state.public.current_seat_id = next_playing_seat(seats, &state.public.finished_seat_ids, acting_seat_id);
     Ok((state, false))
 }
 
@@ -627,7 +689,7 @@ pub fn apply_skip(mut state: PusoyDosState, seats: &[SeatSnapshot], target_seat_
             let passed_set: HashSet<u64> = trick.passed_seat_ids.iter().copied().collect();
             let all_others_passed = seats
                 .iter()
-                .filter(|s| s.status == SeatStatus::Active && s.id != last_seat_id)
+                .filter(|s| is_playing(s, &state.public.finished_seat_ids) && s.id != last_seat_id)
                 .all(|s| passed_set.contains(&s.id));
             if all_others_passed {
                 clear_trick(&mut state, seats, last_seat_id);
@@ -638,14 +700,14 @@ pub fn apply_skip(mut state: PusoyDosState, seats: &[SeatSnapshot], target_seat_
         // Skipping a Seat holding free Control advances Control cleanly and clears the opening-card lock
         // so the next Seat is not deadlocked holding a card they don't own.
         state.public.must_include_card = None;
-        let next = next_active_seat(seats, target_seat_id);
+        let next = next_playing_seat(seats, &state.public.finished_seat_ids, target_seat_id);
         state.public.control_seat_id = next;
         state.public.current_seat_id = next;
         return (state, false);
     }
 
     if state.public.current_seat_id == Some(target_seat_id) {
-        state.public.current_seat_id = next_active_seat(seats, target_seat_id);
+        state.public.current_seat_id = next_playing_seat(seats, &state.public.finished_seat_ids, target_seat_id);
     }
     (state, false)
 }
@@ -688,11 +750,18 @@ pub fn apply_forfeit(mut state: PusoyDosState, seats: &[SeatSnapshot], forfeited
         state.public.must_include_card = None;
     }
 
-    let active_seats: Vec<&SeatSnapshot> = seats.iter().filter(|s| s.status == SeatStatus::Active).collect();
-    if active_seats.len() <= 1 {
-        let winner_seat_id = active_seats.first().map(|s| s.id).unwrap_or(forfeited_seat_id);
-        let standings = compute_standings(seats, &state.private.hands, winner_seat_id);
-        let winner_player_id = active_seats.first().map(|s| s.player_id);
+    let playing_seats: Vec<&SeatSnapshot> = seats
+        .iter()
+        .filter(|s| is_playing(s, &state.public.finished_seat_ids))
+        .collect();
+    if playing_seats.len() <= 1 {
+        let standings = if state.public.finished_seat_ids.is_empty() {
+            let winner_seat_id = playing_seats.first().map(|s| s.id).unwrap_or(forfeited_seat_id);
+            compute_standings(seats, &state.private.hands, winner_seat_id)
+        } else {
+            compute_standings_with_finished(seats, &state.private.hands, &state.public.finished_seat_ids)
+        };
+        let winner_player_id = standings.first().filter(|s| s.placement == 1).map(|s| s.player_id);
         state.public.phase = "completed".into();
         state.public.current_seat_id = None;
         state.public.standings = standings.clone();
@@ -709,7 +778,7 @@ pub fn apply_forfeit(mut state: PusoyDosState, seats: &[SeatSnapshot], forfeited
     if let Some(trick) = state.public.trick.as_ref() {
         let last_seat_id = trick.last_seat_id;
         let passed_set: HashSet<u64> = trick.passed_seat_ids.iter().copied().collect();
-        let all_others_passed = active_seats
+        let all_others_passed = playing_seats
             .iter()
             .filter(|s| s.id != last_seat_id)
             .all(|s| passed_set.contains(&s.id));
@@ -720,7 +789,7 @@ pub fn apply_forfeit(mut state: PusoyDosState, seats: &[SeatSnapshot], forfeited
     }
 
     if !trick_cleared && state.public.current_seat_id == Some(forfeited_seat_id) {
-        let next = next_active_seat(seats, forfeited_seat_id);
+        let next = next_playing_seat(seats, &state.public.finished_seat_ids, forfeited_seat_id);
         state.public.current_seat_id = next;
         if state.public.trick.is_none() {
             state.public.control_seat_id = next;
@@ -741,62 +810,98 @@ pub fn compute_standings(
     hands: &BTreeMap<u64, Vec<Card>>,
     winner_seat_id: u64,
 ) -> Vec<StandingEntry> {
-    let mut entries: Vec<(bool, bool, usize, Option<Card>, &SeatSnapshot)> = seats
+    compute_standings_with_finished(seats, hands, &[winner_seat_id])
+}
+
+pub fn compute_standings_with_finished(
+    seats: &[SeatSnapshot],
+    hands: &BTreeMap<u64, Vec<Card>>,
+    finished_seat_ids: &[u64],
+) -> Vec<StandingEntry> {
+    struct StandingCandidate<'a> {
+        finished_pos: Option<usize>,
+        is_forfeited: bool,
+        remaining: usize,
+        highest: Option<Card>,
+        seat: &'a SeatSnapshot,
+    }
+
+    let mut entries: Vec<StandingCandidate<'_>> = seats
         .iter()
         .map(|seat| {
-            let is_winner = seat.id == winner_seat_id;
+            let finished_pos = finished_seat_ids.iter().position(|&id| id == seat.id);
             let is_forfeited = seat.status == SeatStatus::Forfeited;
             let hand = hands.get(&seat.id).map(Vec::as_slice).unwrap_or(&[]);
             let highest = hand.iter().copied().max_by(|a, b| pusoy_rank_cmp(*a, *b));
-            (!is_winner, is_forfeited, hand.len(), highest, seat)
+            StandingCandidate {
+                finished_pos,
+                is_forfeited,
+                remaining: hand.len(),
+                highest,
+                seat,
+            }
         })
         .collect();
 
     entries.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
-            .then_with(|| match (a.3, b.3) {
+        let group_a = match a.finished_pos {
+            Some(pos) => (0u8, pos),
+            None if !a.is_forfeited => (1u8, 0),
+            None => (2u8, 0),
+        };
+        let group_b = match b.finished_pos {
+            Some(pos) => (0u8, pos),
+            None if !b.is_forfeited => (1u8, 0),
+            None => (2u8, 0),
+        };
+        group_a
+            .cmp(&group_b)
+            .then_with(|| a.remaining.cmp(&b.remaining))
+            .then_with(|| match (a.highest, b.highest) {
                 (Some(ca), Some(cb)) => pusoy_rank_cmp(ca, cb),
                 (None, Some(_)) => Ordering::Less,
                 (Some(_), None) => Ordering::Greater,
                 (None, None) => Ordering::Equal,
             })
-            .then_with(|| a.4.id.cmp(&b.4.id))
+            .then_with(|| a.seat.id.cmp(&b.seat.id))
     });
 
     entries
         .into_iter()
         .enumerate()
-        .map(|(idx, (_, is_forfeited, remaining, highest, seat))| {
+        .map(|(idx, candidate)| {
             let placement = (idx + 1) as i32;
-            let outcome = if seat.id == winner_seat_id {
+            let outcome = if placement == 1 && !candidate.is_forfeited {
                 "win"
-            } else if is_forfeited {
+            } else if candidate.is_forfeited && !finished_seat_ids.contains(&candidate.seat.id) {
                 "forfeited"
             } else {
                 "loss"
             };
             StandingEntry {
-                seat_id: seat.id,
-                player_id: seat.player_id,
+                seat_id: candidate.seat.id,
+                player_id: candidate.seat.player_id,
                 placement,
                 outcome: outcome.into(),
-                cards_remaining: remaining,
-                highest_card: highest,
+                cards_remaining: candidate.remaining,
+                highest_card: candidate.highest,
             }
         })
         .collect()
 }
 
+fn is_playing(seat: &SeatSnapshot, finished_seat_ids: &[u64]) -> bool {
+    seat.status == SeatStatus::Active && !finished_seat_ids.contains(&seat.id)
+}
+
 fn clear_trick(state: &mut PusoyDosState, seats: &[SeatSnapshot], preferred_seat_id: u64) {
     let next_control = if seats
         .iter()
-        .any(|s| s.id == preferred_seat_id && s.status == SeatStatus::Active)
+        .any(|s| s.id == preferred_seat_id && is_playing(s, &state.public.finished_seat_ids))
     {
         Some(preferred_seat_id)
     } else {
-        next_active_seat(seats, preferred_seat_id)
+        next_playing_seat(seats, &state.public.finished_seat_ids, preferred_seat_id)
     };
     state.public.trick = None;
     state.public.seat_last_actions.clear();
@@ -813,11 +918,11 @@ fn clear_trick(state: &mut PusoyDosState, seats: &[SeatSnapshot], preferred_seat
     );
 }
 
-fn next_active_seat(seats: &[SeatSnapshot], current_seat_id: u64) -> Option<u64> {
+fn next_playing_seat(seats: &[SeatSnapshot], finished_seat_ids: &[u64], current_seat_id: u64) -> Option<u64> {
     let start_idx = seats.iter().position(|s| s.id == current_seat_id)?;
     for offset in 1..=seats.len() {
         let candidate = &seats[(start_idx + offset) % seats.len()];
-        if candidate.status == SeatStatus::Active && candidate.id != current_seat_id {
+        if is_playing(candidate, finished_seat_ids) && candidate.id != current_seat_id {
             return Some(candidate.id);
         }
     }

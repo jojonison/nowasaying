@@ -1,6 +1,7 @@
 <script lang="ts">
     import { Link, router } from '@inertiajs/svelte';
     import { ArrowLeft, Club, Layers, Sparkles, Trophy, Type, User } from '@lucide/svelte';
+    import { PlayingCard, cardKey } from '@/components/cards';
     import { Badge } from '@/components/ui/badge';
     import { Button } from '@/components/ui/button';
     import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -9,6 +10,7 @@
         AuthPlayer,
         PlayerGameBreakdown,
         PlayerOverallRecord,
+        PlayerPusoyDosHighlights,
         PlayerWordyHighlights,
         RecentMatchView,
         StatsPeriod,
@@ -20,7 +22,7 @@
         overall: PlayerOverallRecord;
         gameBreakdown: PlayerGameBreakdown[];
         wordyHighlights: PlayerWordyHighlights;
-        pusoyDosHighlights: unknown;
+        pusoyDosHighlights: PlayerPusoyDosHighlights;
         tongitsHighlights: unknown;
         recentMatches: RecentMatchView[];
     }
@@ -215,11 +217,52 @@
                         </span>
                     </div>
 
-                    {#if pusoyDosHighlights}
-                        <div class="text-muted-foreground rounded-lg border border-dashed p-3 text-xs">
-                            Pusoy Dos highlights ready.
+                    <div class="border-t pt-3">
+                        <p class="mb-2 flex items-center gap-1.5 text-xs font-semibold tracking-wide uppercase">
+                            <Club class="size-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                            Pusoy Dos
+                        </p>
+                        <div class="flex flex-col gap-2">
+                            <div class="bg-muted/30 flex items-center justify-between rounded-lg border p-3 text-sm">
+                                <span class="text-muted-foreground">Record</span>
+                                <span class="font-semibold tabular-nums">
+                                    {pusoyDosHighlights.wins}W / {pusoyDosHighlights.matchesPlayed}M
+                                    <span class="text-muted-foreground ml-1 text-xs font-normal">
+                                        ({pusoyDosHighlights.winRate.toFixed(1)}%)
+                                    </span>
+                                </span>
+                            </div>
+                            <div class="bg-muted/30 flex items-center justify-between rounded-lg border p-3 text-sm">
+                                <span class="text-muted-foreground">Avg Cards Left (Loss)</span>
+                                <span class="font-semibold tabular-nums">
+                                    {pusoyDosHighlights.avgCardsRemainingOnLoss.toFixed(1)}
+                                </span>
+                            </div>
+                            <div class="bg-muted/30 flex flex-col gap-2 rounded-lg border p-3 text-sm">
+                                <div class="flex items-center justify-between gap-2">
+                                    <span class="text-muted-foreground">Best 5-Card Hand</span>
+                                    {#if pusoyDosHighlights.bestHand}
+                                        <Badge variant="secondary">
+                                            {pusoyDosHighlights.bestHand.categoryLabel}
+                                        </Badge>
+                                    {:else}
+                                        <span class="text-muted-foreground">—</span>
+                                    {/if}
+                                </div>
+                                {#if pusoyDosHighlights.bestHand}
+                                    <div class="flex flex-nowrap items-center gap-1 overflow-x-auto py-0.5">
+                                        {#each pusoyDosHighlights.bestHand.cards as card (cardKey(card))}
+                                            <PlayingCard {card} size="sm" class="w-10 sm:w-11" />
+                                        {/each}
+                                    </div>
+                                    <span class="text-muted-foreground text-xs">
+                                        Played {formatShortDateTime(pusoyDosHighlights.bestHand.achievedAt)}
+                                    </span>
+                                {/if}
+                            </div>
                         </div>
-                    {/if}
+                    </div>
+
                     {#if tongitsHighlights}
                         <div class="text-muted-foreground rounded-lg border border-dashed p-3 text-xs">
                             Tongits highlights ready.

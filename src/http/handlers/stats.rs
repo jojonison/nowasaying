@@ -22,6 +22,10 @@ pub async fn index(Query(filters): Query<StatsFilters>) -> laravel::Result<Page>
         StatsTab::Wordy => Some(stats::wordy_stats(filters.period).await?),
         _ => None,
     };
+    let pusoy_dos = match filters.tab {
+        StatsTab::PusoyDos => Some(stats::pusoy_dos_stats(filters.period).await?),
+        _ => None,
+    };
 
     Ok(inertia::render(
         "Stats/Index",
@@ -30,7 +34,7 @@ pub async fn index(Query(filters): Query<StatsFilters>) -> laravel::Result<Page>
             tab => filters.tab,
             overall => overall,
             wordy => wordy,
-            pusoyDos => Option::<serde_json::Value>::None,
+            pusoyDos => pusoy_dos,
             tongits => Option::<serde_json::Value>::None,
         },
     ))

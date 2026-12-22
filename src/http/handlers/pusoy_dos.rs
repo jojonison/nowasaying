@@ -105,6 +105,21 @@ pub async fn play(
             .dispatch()
             .await?;
         } else {
+            if let Some(exited) = outcome
+                .state
+                .public
+                .standings
+                .iter()
+                .find(|s| s.seat_id == acting_seat.id)
+            {
+                let mut seat = Seat::find_or_fail(exited.seat_id).await?;
+                update!(seat {
+                    placement: Some(exited.placement),
+                    outcome: Some(&exited.outcome),
+                })
+                .await?;
+            }
+
             update!(game_match {
                 state: new_state_json.clone(),
                 current_seat_id: next_seat_id,

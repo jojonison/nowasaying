@@ -658,36 +658,36 @@
                                 {:else if selectedGame === 'pusoy_dos'}
                                     <div class="grid gap-4 sm:grid-cols-2">
                                         <div class="flex flex-col gap-1.5">
-                                            <Label for="flush-tiebreak">Flush tiebreak</Label>
+                                            <Label for="flush-tiebreak">Flush tie-breaker</Label>
                                             <select
                                                 id="flush-tiebreak"
                                                 bind:value={settingsDraft.pusoy_dos.flush_tiebreak}
                                                 class="border-input bg-background h-9 rounded-md border px-3 text-sm"
                                             >
-                                                <option value="rank_first">Rank first</option>
-                                                <option value="suit_first">Suit first</option>
+                                                <option value="rank_first">Rank first (default)</option>
+                                                <option value="suit_first">Suit first (♣ &lt; ♠ &lt; ♥ &lt; ♦)</option>
                                             </select>
                                         </div>
                                         <div class="flex flex-col gap-1.5">
-                                            <Label for="straight-order">Straight order</Label>
+                                            <Label for="straight-order">Straight hierarchy</Label>
                                             <select
                                                 id="straight-order"
                                                 bind:value={settingsDraft.pusoy_dos.straight_order}
                                                 class="border-input bg-background h-9 rounded-md border px-3 text-sm"
                                             >
-                                                <option value="ace_high">Ace high</option>
-                                                <option value="ace_low">Ace low</option>
+                                                <option value="ace_high">10-J-Q-K-A highest (default)</option>
+                                                <option value="ace_low">2-3-4-5-6 highest</option>
                                             </select>
                                         </div>
                                         <div class="flex flex-col gap-1.5">
-                                            <Label for="end-mode">End mode</Label>
+                                            <Label for="end-mode">Win mode</Label>
                                             <select
                                                 id="end-mode"
                                                 bind:value={settingsDraft.pusoy_dos.end_mode}
                                                 class="border-input bg-background h-9 rounded-md border px-3 text-sm"
                                             >
-                                                <option value="first_out">First out</option>
-                                                <option value="play_to_last">Play to last</option>
+                                                <option value="first_out">First-Out (default)</option>
+                                                <option value="play_to_last">Play-to-Last</option>
                                             </select>
                                         </div>
                                         <label class="flex items-center gap-2 pt-6 text-sm">
@@ -696,7 +696,7 @@
                                                 bind:checked={settingsDraft.pusoy_dos.bombs_enabled}
                                                 class="accent-primary size-4"
                                             />
-                                            <span>Enable Bombs (four-of-a-kind beats 2s)</span>
+                                            <span>Enable Bombs (4-of-a-kind or Straight Flush beats single 2)</span>
                                         </label>
                                     </div>
                                 {:else}
@@ -749,10 +749,16 @@
                                         </p>
                                     {:else if room.selectedGame === 'pusoy_dos'}
                                         <p class="text-muted-foreground mt-1 text-xs">
-                                            Flush: {room.settings.pusoy_dos.flush_tiebreak.replace('_', ' ')} ·
-                                            Straight: {room.settings.pusoy_dos.straight_order.replace('_', ' ')} ·
+                                            Flush: {room.settings.pusoy_dos.flush_tiebreak === 'suit_first'
+                                                ? 'Suit first'
+                                                : 'Rank first'} ·
+                                            Straight: {room.settings.pusoy_dos.straight_order === 'ace_low'
+                                                ? '2-3-4-5-6 high'
+                                                : '10-J-Q-K-A high'} ·
                                             Bombs: {room.settings.pusoy_dos.bombs_enabled ? 'On' : 'Off'} ·
-                                            {room.settings.pusoy_dos.end_mode.replace('_', ' ')}
+                                            {room.settings.pusoy_dos.end_mode === 'play_to_last'
+                                                ? 'Play-to-Last'
+                                                : 'First-Out'}
                                         </p>
                                     {:else}
                                         <p class="text-muted-foreground mt-1 text-xs">
