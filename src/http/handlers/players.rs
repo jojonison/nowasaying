@@ -25,7 +25,7 @@ pub async fn show(player: Player, Query(filters): Query<PlayerProfileFilters>) -
             gameBreakdown => stats.game_breakdown,
             wordyHighlights => stats.wordy_highlights,
             pusoyDosHighlights => stats.pusoy_dos_highlights,
-            tongitsHighlights => Option::<serde_json::Value>::None,
+            tongitsHighlights => stats.tongits_highlights,
             recentMatches => stats.recent_matches,
         },
     ))

@@ -1,6 +1,6 @@
 <script lang="ts">
     import { Link, router } from '@inertiajs/svelte';
-    import { Club, Crown, Layers, Medal, Sparkles, Trophy, Type } from '@lucide/svelte';
+    import { Club, Crown, Flame, Layers, Medal, Sparkles, Trophy, Type, Zap } from '@lucide/svelte';
     import { PlayingCard, cardKey } from '@/components/cards';
     import { Badge } from '@/components/ui/badge';
     import { Button } from '@/components/ui/button';
@@ -11,6 +11,7 @@
         PusoyDosStatsView,
         StatsPeriod,
         StatsTab,
+        TongitsStatsView,
         WordyStatsView,
     } from '@/types';
 
@@ -20,7 +21,7 @@
         overall: OverallStatsView | null;
         wordy: WordyStatsView | null;
         pusoyDos: PusoyDosStatsView | null;
-        tongits: unknown;
+        tongits: TongitsStatsView | null;
     }
 
     let { period, tab, overall, wordy, pusoyDos, tongits }: Props = $props();
@@ -591,20 +592,273 @@
                     </CardContent>
                 </Card>
             </section>
-        {:else if tab === 'tongits'}
-            <Card class="border-dashed py-12 text-center">
-                <CardContent class="flex flex-col items-center gap-3 px-6">
-                    <span class="bg-secondary text-secondary-foreground flex size-12 items-center justify-center rounded-full">
-                        <Layers class="size-6" aria-hidden="true" />
-                    </span>
-                    <div class="flex flex-col gap-1">
-                        <h2 class="text-lg font-medium">Tongits stats coming soon</h2>
-                        <p class="text-muted-foreground text-sm">
-                            {tongits ? 'Tongits data loaded.' : 'Tongits wins, burns, streaks, fastest Tongits, and best melds will plug into this tab next.'}
-                        </p>
-                    </div>
-                </CardContent>
-            </Card>
+        {:else if tab === 'tongits' && tongits}
+            <section class="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                <Card class="gap-1 py-4">
+                    <CardHeader class="px-4 pb-0">
+                        <CardDescription>Tongits Matches</CardDescription>
+                    </CardHeader>
+                    <CardContent class="px-4">
+                        <p class="text-2xl font-semibold tabular-nums">{tongits.summary.totalMatches}</p>
+                    </CardContent>
+                </Card>
+                <Card class="gap-1 py-4">
+                    <CardHeader class="px-4 pb-0">
+                        <CardDescription>Tongits Wins</CardDescription>
+                    </CardHeader>
+                    <CardContent class="px-4">
+                        <p class="text-2xl font-semibold tabular-nums">{tongits.summary.totalTongitsWins}</p>
+                    </CardContent>
+                </Card>
+                <Card class="gap-1 py-4">
+                    <CardHeader class="px-4 pb-0">
+                        <CardDescription>Fight Wins</CardDescription>
+                    </CardHeader>
+                    <CardContent class="px-4">
+                        <p class="text-2xl font-semibold tabular-nums">{tongits.summary.totalFightWins}</p>
+                    </CardContent>
+                </Card>
+                <Card class="gap-1 py-4">
+                    <CardHeader class="px-4 pb-0">
+                        <CardDescription>Total Burns</CardDescription>
+                    </CardHeader>
+                    <CardContent class="px-4">
+                        <p class="text-2xl font-semibold tabular-nums">{tongits.summary.totalBurns}</p>
+                    </CardContent>
+                </Card>
+                <Card class="col-span-2 gap-1 py-4 sm:col-span-1">
+                    <CardHeader class="px-4 pb-0">
+                        <CardDescription>Fastest Tongits</CardDescription>
+                    </CardHeader>
+                    <CardContent class="px-4">
+                        {#if tongits.summary.fastestTongitsTurns !== null}
+                            <p class="text-2xl font-semibold tabular-nums">
+                                {tongits.summary.fastestTongitsTurns}
+                                <span class="text-muted-foreground text-sm font-normal">
+                                    {tongits.summary.fastestTongitsTurns === 1 ? 'turn' : 'turns'}
+                                </span>
+                            </p>
+                        {:else}
+                            <p class="text-muted-foreground text-2xl font-semibold">—</p>
+                        {/if}
+                    </CardContent>
+                </Card>
+            </section>
+
+            <section class="grid gap-6 lg:grid-cols-5">
+                <Card class="gap-4 py-5 lg:col-span-3">
+                    <CardHeader class="px-5">
+                        <CardTitle class="flex items-center gap-2 text-lg">
+                            <Layers class="size-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                            Tongits Leaderboard
+                        </CardTitle>
+                        <CardDescription>
+                            Ranked by match wins, Tongits wins, Fight wins, and longest win streak.
+                        </CardDescription>
+                    </CardHeader>
+                    <CardContent class="px-5">
+                        {#if tongits.leaderboard.length === 0}
+                            <p class="text-muted-foreground rounded-lg border border-dashed py-8 text-center text-sm">
+                                No completed Tongits matches recorded for this period yet.
+                            </p>
+                        {:else}
+                            <div class="overflow-x-auto">
+                                <table class="w-full text-sm">
+                                    <thead>
+                                        <tr class="text-muted-foreground border-b text-left text-xs uppercase">
+                                            <th class="pr-2 pb-2 font-medium">#</th>
+                                            <th class="pr-3 pb-2 font-medium">Player</th>
+                                            <th class="px-2 pb-2 text-right font-medium">Wins</th>
+                                            <th class="px-2 pb-2 text-right font-medium">Tongits</th>
+                                            <th class="px-2 pb-2 text-right font-medium">Fight</th>
+                                            <th class="px-2 pb-2 text-right font-medium">Burned</th>
+                                            <th class="pb-2 pl-2 text-right font-medium">Best Streak</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody class="divide-y">
+                                        {#each tongits.leaderboard as row (row.playerId)}
+                                            <tr class="hover:bg-muted/50 transition-colors">
+                                                <td class="py-2.5 pr-2">
+                                                    <span
+                                                        class={`inline-flex size-7 items-center justify-center rounded-full border text-xs font-semibold tabular-nums ${rankBadgeClasses(row.rank)}`}
+                                                    >
+                                                        {row.rank}
+                                                    </span>
+                                                </td>
+                                                <td class="py-2.5 pr-3 font-medium">
+                                                    <Link
+                                                        href={`/players/${row.playerId}`}
+                                                        class="hover:text-primary underline-offset-4 hover:underline"
+                                                    >
+                                                        {row.username}
+                                                    </Link>
+                                                </td>
+                                                <td class="px-2 py-2.5 text-right font-semibold tabular-nums">
+                                                    {row.matchWins}
+                                                    <span class="text-muted-foreground text-xs font-normal">
+                                                        /{row.matchesPlayed}
+                                                    </span>
+                                                </td>
+                                                <td class="px-2 py-2.5 text-right tabular-nums">{row.tongitsWins}</td>
+                                                <td class="px-2 py-2.5 text-right tabular-nums">{row.fightWins}</td>
+                                                <td class="px-2 py-2.5 text-right tabular-nums">{row.timesBurned}</td>
+                                                <td class="py-2.5 pl-2 text-right tabular-nums">
+                                                    {row.longestWinStreak}
+                                                </td>
+                                            </tr>
+                                        {/each}
+                                    </tbody>
+                                </table>
+                            </div>
+                        {/if}
+                    </CardContent>
+                </Card>
+
+                <Card class="gap-4 py-5 lg:col-span-2">
+                    <CardHeader class="px-5">
+                        <CardTitle class="flex items-center gap-2 text-lg">
+                            <Zap class="size-4 text-amber-500" aria-hidden="true" />
+                            Fastest Tongits
+                        </CardTitle>
+                        <CardDescription>Fewest turns taken to win by Tongits.</CardDescription>
+                    </CardHeader>
+                    <CardContent class="px-5">
+                        {#if tongits.fastestTongits.length === 0}
+                            <p class="text-muted-foreground rounded-lg border border-dashed py-8 text-center text-sm">
+                                No Tongits instant wins recorded yet.
+                            </p>
+                        {:else}
+                            <ol class="flex flex-col gap-2.5">
+                                {#each tongits.fastestTongits as rec (`${rec.matchId}-${rec.playerId}-${rec.rank}`)}
+                                    <li class="bg-muted/30 flex items-center justify-between gap-3 rounded-lg border p-3">
+                                        <div class="flex min-w-0 items-center gap-2.5">
+                                            <span
+                                                class={`inline-flex size-7 shrink-0 items-center justify-center rounded-full border text-xs font-semibold tabular-nums ${rankBadgeClasses(rec.rank)}`}
+                                            >
+                                                {rec.rank}
+                                            </span>
+                                            <div class="flex min-w-0 flex-col">
+                                                <Link
+                                                    href={`/players/${rec.playerId}`}
+                                                    class="hover:text-primary truncate text-sm font-semibold underline-offset-4 hover:underline"
+                                                >
+                                                    {rec.username}
+                                                </Link>
+                                                <span class="text-muted-foreground text-xs">
+                                                    {formatShortDate(rec.achievedAt)}
+                                                </span>
+                                            </div>
+                                        </div>
+                                        <Badge variant="secondary" class="shrink-0 tabular-nums">
+                                            {rec.turnCount} {rec.turnCount === 1 ? 'turn' : 'turns'}
+                                        </Badge>
+                                    </li>
+                                {/each}
+                            </ol>
+                        {/if}
+                    </CardContent>
+                </Card>
+            </section>
+
+            <section class="grid gap-6 lg:grid-cols-2">
+                <Card class="gap-4 py-5">
+                    <CardHeader class="px-5">
+                        <CardTitle class="flex items-center gap-2 text-lg">
+                            <Sparkles class="size-4 text-amber-500" aria-hidden="true" />
+                            4-of-a-Kind Sets
+                        </CardTitle>
+                        <CardDescription>Notable four-card exposed sets from completed matches.</CardDescription>
+                    </CardHeader>
+                    <CardContent class="px-5">
+                        {#if tongits.bestSets.length === 0}
+                            <p class="text-muted-foreground rounded-lg border border-dashed py-8 text-center text-sm">
+                                No 4-of-a-kind sets recorded yet.
+                            </p>
+                        {:else}
+                            <ol class="flex flex-col gap-3">
+                                {#each tongits.bestSets as meld (meld.id)}
+                                    <li class="bg-muted/30 flex flex-col gap-2 rounded-lg border p-3">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <div class="flex min-w-0 items-center gap-2">
+                                                <span
+                                                    class={`inline-flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-semibold tabular-nums ${rankBadgeClasses(meld.rank)}`}
+                                                >
+                                                    {meld.rank}
+                                                </span>
+                                                <Badge variant="secondary">4-of-a-Kind</Badge>
+                                            </div>
+                                            <span class="text-muted-foreground truncate text-xs">
+                                                <Link
+                                                    href={`/players/${meld.playerId}`}
+                                                    class="text-foreground hover:text-primary font-medium underline-offset-4 hover:underline"
+                                                >
+                                                    {meld.username}
+                                                </Link>
+                                                · {formatShortDate(meld.achievedAt)}
+                                            </span>
+                                        </div>
+                                        <div class="flex flex-nowrap items-center gap-1 overflow-x-auto py-0.5">
+                                            {#each meld.cards as card (cardKey(card))}
+                                                <PlayingCard {card} size="sm" class="w-10 sm:w-11" />
+                                            {/each}
+                                        </div>
+                                    </li>
+                                {/each}
+                            </ol>
+                        {/if}
+                    </CardContent>
+                </Card>
+
+                <Card class="gap-4 py-5">
+                    <CardHeader class="px-5">
+                        <CardTitle class="flex items-center gap-2 text-lg">
+                            <Flame class="size-4 text-orange-500" aria-hidden="true" />
+                            Longest Runs
+                        </CardTitle>
+                        <CardDescription>Longest same-suit consecutive exposed runs.</CardDescription>
+                    </CardHeader>
+                    <CardContent class="px-5">
+                        {#if tongits.longestRuns.length === 0}
+                            <p class="text-muted-foreground rounded-lg border border-dashed py-8 text-center text-sm">
+                                No exposed runs recorded yet.
+                            </p>
+                        {:else}
+                            <ol class="flex flex-col gap-3">
+                                {#each tongits.longestRuns as meld (meld.id)}
+                                    <li class="bg-muted/30 flex flex-col gap-2 rounded-lg border p-3">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <div class="flex min-w-0 items-center gap-2">
+                                                <span
+                                                    class={`inline-flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-semibold tabular-nums ${rankBadgeClasses(meld.rank)}`}
+                                                >
+                                                    {meld.rank}
+                                                </span>
+                                                <Badge variant="secondary" class="tabular-nums">
+                                                    {meld.size}-Card Run
+                                                </Badge>
+                                            </div>
+                                            <span class="text-muted-foreground truncate text-xs">
+                                                <Link
+                                                    href={`/players/${meld.playerId}`}
+                                                    class="text-foreground hover:text-primary font-medium underline-offset-4 hover:underline"
+                                                >
+                                                    {meld.username}
+                                                </Link>
+                                                · {formatShortDate(meld.achievedAt)}
+                                            </span>
+                                        </div>
+                                        <div class="flex flex-nowrap items-center gap-1 overflow-x-auto py-0.5">
+                                            {#each meld.cards as card (cardKey(card))}
+                                                <PlayingCard {card} size="sm" class="w-10 sm:w-11" />
+                                            {/each}
+                                        </div>
+                                    </li>
+                                {/each}
+                            </ol>
+                        {/if}
+                    </CardContent>
+                </Card>
+            </section>
         {/if}
     </div>
 </AppLayout>

@@ -1,4 +1,7 @@
-use app::models::{GameKind, GameMatch, MatchStatus, Player, PusoyDosHand, Room, RoomSettings, Seat, WordySubmission};
+use app::models::{
+    GameKind, GameMatch, MatchStatus, Player, PusoyDosHand, Room, RoomSettings, Seat, TongitsHandResult, TongitsMeld,
+    WordySubmission,
+};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::json;
@@ -487,7 +490,15 @@ async fn placeholder_game_tabs_render_cleanly(app: Application) -> laravel::Resu
         .assert_inertia()
         .component("Stats/Index")
         .equals("tab", "tongits")
-        .equals("tongits", serde_json::Value::Null)
+        .equals("tongits.summary.totalMatches", 0)
+        .equals("tongits.summary.totalTongitsWins", 0)
+        .equals("tongits.summary.totalFightWins", 0)
+        .equals("tongits.summary.totalBurns", 0)
+        .equals("tongits.summary.fastestTongitsTurns", serde_json::Value::Null)
+        .has_count("tongits.leaderboard", 0)
+        .has_count("tongits.fastestTongits", 0)
+        .has_count("tongits.bestSets", 0)
+        .has_count("tongits.longestRuns", 0)
         .equals("overall", serde_json::Value::Null)
         .equals("wordy", serde_json::Value::Null);
 
@@ -623,7 +634,15 @@ async fn player_profile_shows_record_game_breakdown_highlights_and_recent_matche
         .equals("pusoyDosHighlights.winRate", 0.0)
         .equals("pusoyDosHighlights.avgCardsRemainingOnLoss", 0.0)
         .equals("pusoyDosHighlights.bestHand", serde_json::Value::Null)
-        .equals("tongitsHighlights", serde_json::Value::Null)
+        .equals("tongitsHighlights.matchesPlayed", 1)
+        .equals("tongitsHighlights.wins", 1)
+        .equals("tongitsHighlights.winRate", 100.0)
+        .equals("tongitsHighlights.tongitsWins", 0)
+        .equals("tongitsHighlights.fightWins", 0)
+        .equals("tongitsHighlights.timesBurned", 0)
+        .equals("tongitsHighlights.longestWinStreak", 1)
+        .equals("tongitsHighlights.fastestTongitsTurns", serde_json::Value::Null)
+        .equals("tongitsHighlights.bestMeld", serde_json::Value::Null)
         .has_count("recentMatches", 3);
 
     // Today profile for Alice: only 2 completed (Pusoy Dos loss, Tongits win), no Wordy.
@@ -929,6 +948,596 @@ async fn pusoy_dos_stats_and_player_highlights_rank_hands_and_filter_period(app:
         .equals("pusoyDos.summary.totalMatches", 0)
         .equals("pusoyDos.summary.totalFiveCardHands", 0)
         .has_count("pusoyDos.topBestHands", 0);
+
+    Ok(())
+}
+
+struct HandResultSeed<'a> {
+    hand_number: i32,
+    is_winner: bool,
+    win_method: Option<&'a str>,
+    is_burned: bool,
+    deadwood: i32,
+    turn_count: i32,
+    created_at: Timestamp,
+}
+
+async fn create_tongits_hand_result(
+    game_match: &GameMatch,
+    player: &Player,
+    seed: HandResultSeed<'_>,
+) -> laravel::Result<TongitsHandResult> {
+    laravel::model::create!(TongitsHandResult {
+        match_id: game_match.id,
+        player_id: player.id,
+        hand_number: seed.hand_number,
+        is_winner: seed.is_winner,
+        win_method: seed.win_method.map(|m| m.to_string()),
+        is_burned: seed.is_burned,
+        deadwood: seed.deadwood,
+        turn_count: seed.turn_count,
+        created_at: seed.created_at,
+    })
+    .await
+}
+
+async fn create_tongits_meld(
+    game_match: &GameMatch,
+    player: &Player,
+    hand_number: i32,
+    kind: &str,
+    cards: &[&str],
+    created_at: Timestamp,
+) -> laravel::Result<TongitsMeld> {
+    laravel::model::create!(TongitsMeld {
+        match_id: game_match.id,
+        player_id: player.id,
+        hand_number,
+        kind,
+        size: cards.len() as i32,
+        cards: hand_json(cards),
+        created_at,
+    })
+    .await
+}
+
+#[laravel::test]
+async fn tongits_stats_and_player_highlights_track_wins_burns_streaks_fastest_and_best_melds(
+    app: Application,
+) -> laravel::Result<()> {
+    let base: Timestamp = "2026-12-22T15:00:00Z".parse().expect("valid timestamp");
+    app.travel_to(base);
+
+    let (alice, bob, carol, m1_id, m3_id) = app
+        .scope(async || {
+            let alice = Player::factory().create().await?;
+            let bob = Player::factory().create().await?;
+            let carol = Player::factory().create().await?;
+            let room = create_room_for(&alice).await?;
+
+            // Chronological completed Tongits Matches:
+            // Yesterday (outside Today):
+            //   M1 (10:00 yesterday): Alice wins by tongits in 4 turns. Bob burned. Alice has 4-of-a-kind Aces.
+            //   M2 (11:00 yesterday): Alice wins by fight in 9 turns. Carol burned. Bob has 6-card Run (4S..9S).
+            // Today (inside Today):
+            //   M3 (13:00 today): Bob wins by tongits in 7 turns (Alice's streak broken at 2!).
+            //                     Alice has 5-card Run (5H..9H) and 3-of-a-kind Kings (ignored by Best Melds).
+            //   M4 (14:00 today): Alice wins by stock_out in 18 turns (Alice wins again -> streak is still 2!).
+            //                     Carol burned. Carol has 4-of-a-kind 7s. Bob has 4-card Run (JC..KC.. wait 8D..JD).
+            // Excluded:
+            //   M_aborted (14:30 today): Carol wins by tongits in 1 turn, 7-card Run, burned Alice.
+            //   M_active  (no ended_at): Active Tongits match with 1-turn tongits and 4-of-a-kind 2s.
+            let t1 = laravel::now().minus(1.day()).minus(5.hours()).timestamp();
+            let t2 = laravel::now().minus(1.day()).minus(4.hours()).timestamp();
+            let t3 = laravel::now().minus(2.hours()).timestamp();
+            let t4 = laravel::now().minus(1.hour()).timestamp();
+            let t_aborted = laravel::now().minus(30.minutes()).timestamp();
+
+            let m1 = create_match_with_seats(
+                &room,
+                GameKind::Tongits,
+                MatchStatus::Completed,
+                Some(&alice),
+                Some(t1),
+                &[&alice, &bob, &carol],
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m1,
+                &alice,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: true,
+                    win_method: Some("tongits"),
+                    is_burned: false,
+                    deadwood: 0,
+                    turn_count: 4,
+                    created_at: t1,
+                },
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m1,
+                &bob,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: false,
+                    win_method: None,
+                    is_burned: true,
+                    deadwood: 25,
+                    turn_count: 4,
+                    created_at: t1,
+                },
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m1,
+                &carol,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: false,
+                    win_method: None,
+                    is_burned: false,
+                    deadwood: 10,
+                    turn_count: 4,
+                    created_at: t1,
+                },
+            )
+            .await?;
+            create_tongits_meld(&m1, &alice, 1, "set", &["AC", "AS", "AH", "AD"], t1).await?;
+
+            let m2 = create_match_with_seats(
+                &room,
+                GameKind::Tongits,
+                MatchStatus::Completed,
+                Some(&alice),
+                Some(t2),
+                &[&alice, &bob, &carol],
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m2,
+                &alice,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: true,
+                    win_method: Some("fight"),
+                    is_burned: false,
+                    deadwood: 3,
+                    turn_count: 9,
+                    created_at: t2,
+                },
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m2,
+                &bob,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: false,
+                    win_method: None,
+                    is_burned: false,
+                    deadwood: 12,
+                    turn_count: 9,
+                    created_at: t2,
+                },
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m2,
+                &carol,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: false,
+                    win_method: None,
+                    is_burned: true,
+                    deadwood: 30,
+                    turn_count: 9,
+                    created_at: t2,
+                },
+            )
+            .await?;
+            create_tongits_meld(&m2, &bob, 1, "run", &["4S", "5S", "6S", "7S", "8S", "9S"], t2).await?;
+
+            let m3 = create_match_with_seats(
+                &room,
+                GameKind::Tongits,
+                MatchStatus::Completed,
+                Some(&bob),
+                Some(t3),
+                &[&alice, &bob, &carol],
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m3,
+                &bob,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: true,
+                    win_method: Some("tongits"),
+                    is_burned: false,
+                    deadwood: 0,
+                    turn_count: 7,
+                    created_at: t3,
+                },
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m3,
+                &alice,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: false,
+                    win_method: None,
+                    is_burned: false,
+                    deadwood: 8,
+                    turn_count: 7,
+                    created_at: t3,
+                },
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m3,
+                &carol,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: false,
+                    win_method: None,
+                    is_burned: false,
+                    deadwood: 14,
+                    turn_count: 7,
+                    created_at: t3,
+                },
+            )
+            .await?;
+            create_tongits_meld(&m3, &alice, 1, "run", &["5H", "6H", "7H", "8H", "9H"], t3).await?;
+            create_tongits_meld(&m3, &alice, 1, "set", &["KC", "KS", "KH"], t3).await?;
+
+            let m4 = create_match_with_seats(
+                &room,
+                GameKind::Tongits,
+                MatchStatus::Completed,
+                Some(&alice),
+                Some(t4),
+                &[&alice, &bob, &carol],
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m4,
+                &alice,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: true,
+                    win_method: Some("stock_out"),
+                    is_burned: false,
+                    deadwood: 5,
+                    turn_count: 18,
+                    created_at: t4,
+                },
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m4,
+                &bob,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: false,
+                    win_method: None,
+                    is_burned: false,
+                    deadwood: 11,
+                    turn_count: 18,
+                    created_at: t4,
+                },
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m4,
+                &carol,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: false,
+                    win_method: None,
+                    is_burned: true,
+                    deadwood: 22,
+                    turn_count: 18,
+                    created_at: t4,
+                },
+            )
+            .await?;
+            create_tongits_meld(&m4, &carol, 1, "set", &["7C", "7S", "7H", "7D"], t4).await?;
+            create_tongits_meld(&m4, &bob, 1, "run", &["8D", "9D", "10D", "JD"], t4).await?;
+
+            // Aborted & Active Tongits Matches -> MUST be excluded everywhere.
+            let m_aborted = create_match_with_seats(
+                &room,
+                GameKind::Tongits,
+                MatchStatus::Aborted,
+                Some(&carol),
+                Some(t_aborted),
+                &[&alice, &bob, &carol],
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m_aborted,
+                &carol,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: true,
+                    win_method: Some("tongits"),
+                    is_burned: false,
+                    deadwood: 0,
+                    turn_count: 1,
+                    created_at: t_aborted,
+                },
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m_aborted,
+                &alice,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: false,
+                    win_method: None,
+                    is_burned: true,
+                    deadwood: 40,
+                    turn_count: 1,
+                    created_at: t_aborted,
+                },
+            )
+            .await?;
+            create_tongits_meld(
+                &m_aborted,
+                &carol,
+                1,
+                "run",
+                &["2C", "3C", "4C", "5C", "6C", "7C", "8C"],
+                t_aborted,
+            )
+            .await?;
+
+            let m_active = create_match_with_seats(
+                &room,
+                GameKind::Tongits,
+                MatchStatus::Active,
+                None,
+                None,
+                &[&alice, &bob, &carol],
+            )
+            .await?;
+            create_tongits_hand_result(
+                &m_active,
+                &bob,
+                HandResultSeed {
+                    hand_number: 1,
+                    is_winner: true,
+                    win_method: Some("tongits"),
+                    is_burned: false,
+                    deadwood: 0,
+                    turn_count: 1,
+                    created_at: t_aborted,
+                },
+            )
+            .await?;
+            create_tongits_meld(&m_active, &bob, 1, "set", &["2C", "2S", "2H", "2D"], t_aborted).await?;
+
+            Ok::<_, laravel::Error>((alice, bob, carol, m1.id, m3.id))
+        })
+        .await?;
+
+    // All-Time Tongits tab:
+    // 4 completed matches, 2 tongits wins (M1 Alice 4 turns, M3 Bob 7 turns), 1 fight win (M2 Alice), 3 burns (Bob x1, Carol x2).
+    // Fastest Tongits: #1 Alice M1 (4 turns), #2 Bob M3 (7 turns).
+    // Best 4-of-a-kind sets: #1 Alice (4xA), #2 Carol (4x7). (3xK excluded!)
+    // Longest Runs: #1 Bob (6-card 4S..9S), #2 Alice (5-card 5H..9H), #3 Bob (4-card 8D..JD). (7-card aborted run excluded!)
+    app.get("/stats?period=all&tab=tongits")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Stats/Index")
+        .equals("period", "all")
+        .equals("tab", "tongits")
+        .equals("tongits.summary.totalMatches", 4)
+        .equals("tongits.summary.totalTongitsWins", 2)
+        .equals("tongits.summary.totalFightWins", 1)
+        .equals("tongits.summary.totalBurns", 3)
+        .equals("tongits.summary.fastestTongitsTurns", 4)
+        .has_count("tongits.leaderboard", 3)
+        .first("tongits.leaderboard", |row| {
+            row.equals("rank", 1)
+                .equals("playerId", alice.id)
+                .equals("matchesPlayed", 4)
+                .equals("matchWins", 3)
+                .equals("winRate", 75.0)
+                .equals("tongitsWins", 1)
+                .equals("fightWins", 1)
+                .equals("stockOutWins", 1)
+                .equals("timesBurned", 0)
+                .equals("longestWinStreak", 2)
+                .etc()
+        })
+        .scope("tongits.leaderboard.1", |row| {
+            row.equals("rank", 2)
+                .equals("playerId", bob.id)
+                .equals("matchesPlayed", 4)
+                .equals("matchWins", 1)
+                .equals("winRate", 25.0)
+                .equals("tongitsWins", 1)
+                .equals("fightWins", 0)
+                .equals("stockOutWins", 0)
+                .equals("timesBurned", 1)
+                .equals("longestWinStreak", 1)
+                .etc()
+        })
+        .scope("tongits.leaderboard.2", |row| {
+            row.equals("rank", 3)
+                .equals("playerId", carol.id)
+                .equals("matchesPlayed", 4)
+                .equals("matchWins", 0)
+                .equals("winRate", 0.0)
+                .equals("tongitsWins", 0)
+                .equals("fightWins", 0)
+                .equals("stockOutWins", 0)
+                .equals("timesBurned", 2)
+                .equals("longestWinStreak", 0)
+                .etc()
+        })
+        .has_count("tongits.fastestTongits", 2)
+        .first("tongits.fastestTongits", |rec| {
+            rec.equals("rank", 1)
+                .equals("matchId", m1_id)
+                .equals("turnCount", 4)
+                .equals("playerId", alice.id)
+                .etc()
+        })
+        .scope("tongits.fastestTongits.1", |rec| {
+            rec.equals("rank", 2)
+                .equals("matchId", m3_id)
+                .equals("turnCount", 7)
+                .equals("playerId", bob.id)
+                .etc()
+        })
+        .has_count("tongits.bestSets", 2)
+        .first("tongits.bestSets", |m| {
+            m.equals("kind", "set")
+                .equals("size", 4)
+                .equals("playerId", alice.id)
+                .has_count("cards", 4)
+                .etc()
+        })
+        .scope("tongits.bestSets.1", |m| {
+            m.equals("kind", "set")
+                .equals("size", 4)
+                .equals("playerId", carol.id)
+                .has_count("cards", 4)
+                .etc()
+        })
+        .has_count("tongits.longestRuns", 3)
+        .first("tongits.longestRuns", |m| {
+            m.equals("kind", "run")
+                .equals("size", 6)
+                .equals("playerId", bob.id)
+                .has_count("cards", 6)
+                .etc()
+        })
+        .scope("tongits.longestRuns.1", |m| {
+            m.equals("kind", "run")
+                .equals("size", 5)
+                .equals("playerId", alice.id)
+                .has_count("cards", 5)
+                .etc()
+        })
+        .scope("tongits.longestRuns.2", |m| {
+            m.equals("kind", "run")
+                .equals("size", 4)
+                .equals("playerId", bob.id)
+                .has_count("cards", 4)
+                .etc()
+        });
+
+    // Overall tab rolls up the 4 completed Tongits matches and excludes aborted/active.
+    app.get("/stats?period=all&tab=overall")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("overall.summary.totalMatches", 4)
+        .equals("overall.summary.tongitsMatches", 4)
+        .has_count("overall.recentMatches", 4);
+
+    // Today Tongits tab: only M3 (Bob tongits 7 turns) and M4 (Alice stock_out, Carol burned).
+    // Streaks in Today are 1 for Bob and 1 for Alice.
+    app.get("/stats?period=today&tab=tongits")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("period", "today")
+        .equals("tongits.summary.totalMatches", 2)
+        .equals("tongits.summary.totalTongitsWins", 1)
+        .equals("tongits.summary.totalFightWins", 0)
+        .equals("tongits.summary.totalBurns", 1)
+        .equals("tongits.summary.fastestTongitsTurns", 7)
+        .has_count("tongits.fastestTongits", 1)
+        .first("tongits.fastestTongits", |rec| {
+            rec.equals("matchId", m3_id)
+                .equals("turnCount", 7)
+                .equals("playerId", bob.id)
+                .etc()
+        })
+        .first("tongits.leaderboard", |row| {
+            row.equals("playerId", bob.id)
+                .equals("matchWins", 1)
+                .equals("tongitsWins", 1)
+                .equals("longestWinStreak", 1)
+                .etc()
+        })
+        .scope("tongits.leaderboard.1", |row| {
+            row.equals("playerId", alice.id)
+                .equals("matchWins", 1)
+                .equals("stockOutWins", 1)
+                .equals("longestWinStreak", 1)
+                .etc()
+        })
+        .has_count("tongits.bestSets", 1)
+        .first("tongits.bestSets", |m| {
+            m.equals("playerId", carol.id).equals("size", 4).etc()
+        })
+        .has_count("tongits.longestRuns", 2)
+        .first("tongits.longestRuns", |m| {
+            m.equals("playerId", alice.id).equals("size", 5).etc()
+        });
+
+    // Player profile All-Time highlights for Alice: bestMeld prefers 5-card run over 4-of-a-kind set!
+    app.get(format!("/players/{}", alice.id))
+        .acting_as(&bob)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("tongitsHighlights.matchesPlayed", 4)
+        .equals("tongitsHighlights.wins", 3)
+        .equals("tongitsHighlights.winRate", 75.0)
+        .equals("tongitsHighlights.tongitsWins", 1)
+        .equals("tongitsHighlights.fightWins", 1)
+        .equals("tongitsHighlights.timesBurned", 0)
+        .equals("tongitsHighlights.longestWinStreak", 2)
+        .equals("tongitsHighlights.fastestTongitsTurns", 4)
+        .equals("tongitsHighlights.bestMeld.kind", "run")
+        .equals("tongitsHighlights.bestMeld.size", 5)
+        .has_count("tongitsHighlights.bestMeld.cards", 5);
+
+    // Player profile Today highlights for Bob: fastest Tongits = 7, bestMeld = 4-card run.
+    app.get(format!("/players/{}?period=today", bob.id))
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("tongitsHighlights.matchesPlayed", 2)
+        .equals("tongitsHighlights.wins", 1)
+        .equals("tongitsHighlights.tongitsWins", 1)
+        .equals("tongitsHighlights.timesBurned", 0)
+        .equals("tongitsHighlights.longestWinStreak", 1)
+        .equals("tongitsHighlights.fastestTongitsTurns", 7)
+        .equals("tongitsHighlights.bestMeld.kind", "run")
+        .equals("tongitsHighlights.bestMeld.size", 4)
+        .has_count("tongitsHighlights.bestMeld.cards", 4);
+
+    // Advancing past UTC midnight clears Today Tongits stats.
+    app.travel(10.hours());
+    app.get("/stats?period=today&tab=tongits")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("tongits.summary.totalMatches", 0)
+        .equals("tongits.summary.totalTongitsWins", 0)
+        .equals("tongits.summary.totalFightWins", 0)
+        .equals("tongits.summary.totalBurns", 0)
+        .equals("tongits.summary.fastestTongitsTurns", serde_json::Value::Null)
+        .has_count("tongits.leaderboard", 0)
+        .has_count("tongits.fastestTongits", 0)
+        .has_count("tongits.bestSets", 0)
+        .has_count("tongits.longestRuns", 0);
 
     Ok(())
 }
