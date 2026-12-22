@@ -576,3 +576,59 @@ fn jackpot_mode_requires_two_consecutive_hand_wins_to_complete_match() {
     assert_eq!(state.public.winner_player_id, Some(seats[0].player_id));
     assert_eq!(state.public.hand_history.len(), 2);
 }
+
+#[test]
+fn deal_next_hand_skips_forfeited_seats_and_adjusts_stock_count() {
+    let seats = make_seats(3);
+    let s0 = [
+        "3C", "3S", "3H", "4C", "4S", "4H", "5C", "5S", "5H", "6C", "6S", "6H", "9D",
+    ];
+    let s1 = [
+        "7C", "7S", "7H", "8C", "8S", "8H", "10C", "10S", "10H", "JC", "QC", "KC",
+    ];
+    let s2 = ["AC", "AS", "AH", "2C", "2S", "2H", "3D", "4D", "5D", "6D", "7D", "8D"];
+    let deck1 = build_tongits_deck(&[&s0, &s1, &s2], &["KD"]);
+    let state = deal_tongits(&seats, seats[0].id, deck1, true).expect("deal 3-player jackpot");
+
+    // Seat 2 forfeits during Hand 1 (leaving 2 active seats).
+    let state = apply_forfeit(state, seats[2].id);
+    assert_eq!(state.public.phase, TongitsPhase::Playing);
+
+    // Seat 0 wins Tongits -> HandOver.
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["3C", "3S", "3H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["4C", "4S", "4H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["5C", "5S", "5H"])).unwrap();
+    let state = apply_expose_meld(state, seats[0].id, &cards(&["6C", "6S", "6H"])).unwrap();
+    let state = apply_discard(state, seats[0].id, c("9D")).unwrap();
+    assert_eq!(state.public.phase, TongitsPhase::HandOver);
+
+    // Deal Hand 2: only the 2 active seats receive cards (13 + 12 + 27 Stock = 52).
+    let next = deal_next_hand(state, standard_deck()).expect("deal next hand");
+    assert_eq!(next.public.seats.len(), 2);
+    assert_eq!(next.private.hands.len(), 2);
+    assert!(!next.private.hands.contains_key(&seats[2].id.to_string()));
+    assert_eq!(next.private.hands[&seats[0].id.to_string()].len(), 13);
+    assert_eq!(next.private.hands[&seats[1].id.to_string()].len(), 12);
+    assert_eq!(next.public.stock_count, 27);
+    assert_eq!(next.private.stock.len(), 27);
+}
+
+#[test]
+fn unrevealed_standings_hide_deadwood_on_forfeit_win() {
+    let seats = make_seats(2);
+    let s0 = [
+        "KC", "KS", "KH", "QC", "QS", "10C", "10S", "9C", "9S", "8C", "8S", "7C", "7S",
+    ];
+    let s1 = ["JC", "JS", "JH", "AD", "2D", "3D", "4D", "5D", "6D", "7D", "8D", "9D"];
+    let deck = build_tongits_deck(&[&s0, &s1], &["KD"]);
+    let state = deal_tongits(&seats, seats[0].id, deck, false).expect("deal");
+    let done = apply_forfeit(state, seats[1].id);
+    assert_eq!(done.public.phase, TongitsPhase::Completed);
+    assert_eq!(done.public.win_method.as_deref(), Some("forfeit"));
+    for entry in &done.public.standings {
+        assert!(!entry.revealed);
+        assert_eq!(entry.deadwood, 0);
+        assert!(entry.secret_melds.is_empty());
+        assert!(entry.deadwood_cards.is_empty());
+    }
+}

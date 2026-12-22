@@ -1054,15 +1054,19 @@ fn detect_straight(cards: &[Card; 5], order: StraightOrder) -> Option<(u8, u8, b
 
     // Valid sequences by face values (A=1, 2=2, ..., 10=10, J=11, Q=12, K=13)
     // A-2-3-4-5, 2-3-4-5-6, ..., 9-10-J-Q-K, and broadway 10-J-Q-K-A ([1, 10, 11, 12, 13]).
-    let (seq_kind, top_face, is_royal) = if unique_faces == [1, 10, 11, 12, 13] {
-        (10u8, 1u8, true)
+    let (seq_kind, top_face) = if unique_faces == [1, 10, 11, 12, 13] {
+        (10u8, 1u8)
     } else if unique_faces.windows(2).all(|w| w[1] == w[0] + 1) {
         let low = unique_faces[0];
         let high = unique_faces[4];
-        (low, high, false)
+        (low, high)
     } else {
         return None;
     };
+
+    // Only treat suited 10-J-Q-K-A as Royal Flush when Ace-high straights are active;
+    // under AceLow, suited 2-3-4-5-6 is the highest straight flush.
+    let is_royal = order == StraightOrder::AceHigh && seq_kind == 10;
 
     let strength = match order {
         StraightOrder::AceHigh => {

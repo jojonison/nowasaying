@@ -7,6 +7,7 @@ export interface PlayingCardData {
 }
 
 export type CardSize = 'sm' | 'md' | 'lg';
+export type CardRankOrder = 'pusoy' | 'ace-low';
 
 export const SUIT_SYMBOL: Record<Suit, string> = {
     C: '♣',
@@ -38,12 +39,32 @@ export const PUSOY_RANK_ORDER: Record<Rank, number> = {
     '2': 12,
 };
 
+export const ACE_LOW_RANK_ORDER: Record<Rank, number> = {
+    A: 1,
+    '2': 2,
+    '3': 3,
+    '4': 4,
+    '5': 5,
+    '6': 6,
+    '7': 7,
+    '8': 8,
+    '9': 9,
+    '10': 10,
+    J: 11,
+    Q: 12,
+    K: 13,
+};
+
 export const PUSOY_SUIT_ORDER: Record<Suit, number> = {
     C: 0,
     S: 1,
     H: 2,
     D: 3,
 };
+
+function rankOrderTable(rankOrder: CardRankOrder): Record<Rank, number> {
+    return rankOrder === 'ace-low' ? ACE_LOW_RANK_ORDER : PUSOY_RANK_ORDER;
+}
 
 export function cardKey(card: PlayingCardData): string {
     return `${card.rank}${card.suit}`;
@@ -57,17 +78,19 @@ export function isRedSuit(suit: Suit): boolean {
     return suit === 'H' || suit === 'D';
 }
 
-export function sortCardsByRank(cards: PlayingCardData[]): PlayingCardData[] {
+export function sortCardsByRank(cards: PlayingCardData[], rankOrder: CardRankOrder = 'pusoy'): PlayingCardData[] {
+    const order = rankOrderTable(rankOrder);
     return [...cards].sort((a, b) => {
-        const rankDiff = PUSOY_RANK_ORDER[a.rank] - PUSOY_RANK_ORDER[b.rank];
+        const rankDiff = order[a.rank] - order[b.rank];
         return rankDiff !== 0 ? rankDiff : PUSOY_SUIT_ORDER[a.suit] - PUSOY_SUIT_ORDER[b.suit];
     });
 }
 
-export function sortCardsBySuit(cards: PlayingCardData[]): PlayingCardData[] {
+export function sortCardsBySuit(cards: PlayingCardData[], rankOrder: CardRankOrder = 'pusoy'): PlayingCardData[] {
+    const order = rankOrderTable(rankOrder);
     return [...cards].sort((a, b) => {
         const suitDiff = PUSOY_SUIT_ORDER[a.suit] - PUSOY_SUIT_ORDER[b.suit];
-        return suitDiff !== 0 ? suitDiff : PUSOY_RANK_ORDER[a.rank] - PUSOY_RANK_ORDER[b.rank];
+        return suitDiff !== 0 ? suitDiff : order[a.rank] - order[b.rank];
     });
 }
 

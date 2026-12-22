@@ -3,11 +3,6 @@ use laravel::event::Event;
 use crate::models::RoomMessageSummary;
 
 #[derive(Event)]
-pub struct ExampleEvent {
-    pub id: u64,
-}
-
-#[derive(Event)]
 #[event(broadcast(presence = "rooms.{code}", immediately))]
 pub struct RoomUpdated {
     pub code: String,

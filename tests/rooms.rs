@@ -563,3 +563,52 @@ async fn host_can_force_skip_forfeit_seat_and_abort_active_match(app: Applicatio
 
     Ok(())
 }
+
+#[laravel::test]
+async fn seated_player_leaving_mid_match_and_rejoining_restores_seated_role(app: Application) -> laravel::Result<()> {
+    let (host, p2, p3) = app
+        .scope(async || {
+            let host = Player::factory().create().await?;
+            let p2 = Player::factory().create().await?;
+            let p3 = Player::factory().create().await?;
+            Ok::<_, laravel::Error>((host, p2, p3))
+        })
+        .await?;
+
+    let code = app
+        .post("/rooms")
+        .acting_as(&host)
+        .await
+        .header("location")
+        .expect("redirect")
+        .rsplit('/')
+        .next()
+        .expect("code")
+        .to_string();
+
+    for player in [&p2, &p3] {
+        app.get(format!("/rooms/{code}")).acting_as(player).await.assert_ok();
+    }
+
+    app.post(format!("/rooms/{code}/matches"))
+        .acting_as(&host)
+        .await
+        .assert_redirect();
+
+    // p2 leaves the room while holding an active Seat.
+    app.delete(format!("/rooms/{code}/membership"))
+        .acting_as(&p2)
+        .await
+        .assert_redirect();
+
+    // p2 rejoins and should regain Seated role (not Spectator).
+    app.get(format!("/rooms/{code}"))
+        .acting_as(&p2)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("myRole", "seated")
+        .satisfies("mySeatId", |id: Option<u64>| id.is_some());
+
+    Ok(())
+}

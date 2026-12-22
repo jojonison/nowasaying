@@ -641,6 +641,7 @@
                 bind:selectedKeys
                 disabled={!isMyTurn || submitting}
                 maxSelectable={13}
+                rankOrder="ace-low"
             />
 
             <div class="flex flex-wrap items-center justify-center gap-2 border-t pt-3">

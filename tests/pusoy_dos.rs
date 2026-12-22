@@ -596,7 +596,8 @@ async fn host_toggles_all_four_rules_and_bombs_work_when_enabled(app: Applicatio
         .await
         .assert_redirect();
 
-    // Seat 2 beats the Straight Flush bomb with Royal Flush of Hearts (10H-JH-QH-KH-AH)!
+    // Seat 2 beats the Straight Flush bomb with a higher Straight Flush of Hearts (10H-JH-QH-KH-AH);
+    // under ace_low straights, suited 10-J-Q-K-A is classified as straight_flush so suited 2-3-4-5-6 ranks highest.
     app.post(format!("/rooms/{}/matches/{}/pusoy-dos/play", room.code, gm_rules.id))
         .acting_as(&players[2])
         .json(card_json(&["10H", "JH", "QH", "KH", "AH"]))
@@ -606,9 +607,9 @@ async fn host_toggles_all_four_rules_and_bombs_work_when_enabled(app: Applicatio
     let (gm_after, _) = active_match_and_seats(&app, room.id).await?;
     assert_eq!(gm_after.current_seat_id, Some(seats_rules[0].id));
     let st: PusoyDosState = serde_json::from_value(gm_after.state).expect("valid state");
-    assert_eq!(st.public.trick.unwrap().last_category, "royal_flush");
+    assert_eq!(st.public.trick.unwrap().last_category, "straight_flush");
 
-    // Both 5-card hands were persisted.
+    // Both 5-card hands were persisted, with the higher straight flush ranked first.
     let hands = app
         .scope(async || {
             PusoyDosHand::query()
@@ -619,8 +620,9 @@ async fn host_toggles_all_four_rules_and_bombs_work_when_enabled(app: Applicatio
         })
         .await?;
     assert_eq!(hands.len(), 2);
-    assert_eq!(hands[0].category, "royal_flush");
+    assert_eq!(hands[0].category, "straight_flush");
     assert_eq!(hands[1].category, "straight_flush");
+    assert!(hands[0].rank_score > hands[1].rank_score);
 
     Ok(())
 }

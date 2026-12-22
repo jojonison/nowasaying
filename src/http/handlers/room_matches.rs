@@ -60,7 +60,11 @@ pub async fn store(
     let (ordered_memberships, tongits_dealer_idx) = if game == GameKind::Tongits {
         let member_ids: Vec<u64> = memberships.iter().map(|m| m.player_id).collect();
         let last_tongits = GameMatch::query()
-            .filter(GameMatch::room_id.eq(room_id) & GameMatch::game.eq(GameKind::Tongits))
+            .filter(
+                GameMatch::room_id.eq(room_id)
+                    & GameMatch::game.eq(GameKind::Tongits)
+                    & GameMatch::status.eq(MatchStatus::Completed),
+            )
             .order_by(GameMatch::id.desc())
             .first()
             .await?;
@@ -74,16 +78,7 @@ pub async fn store(
             ),
             None => None,
         };
-        let last_winner_id = GameMatch::query()
-            .filter(
-                GameMatch::room_id.eq(room_id)
-                    & GameMatch::game.eq(GameKind::Tongits)
-                    & GameMatch::status.eq(MatchStatus::Completed),
-            )
-            .order_by(GameMatch::id.desc())
-            .first()
-            .await?
-            .and_then(|m| m.winner_player_id);
+        let last_winner_id = last_tongits.as_ref().and_then(|m| m.winner_player_id);
 
         let (selected_ids, dealer_idx) =
             select_tongits_players(&member_ids, last_seated_ids.as_deref(), last_winner_id, max_players);
@@ -243,16 +238,20 @@ pub async fn abort(
 
     player.authorize(RoomPolicy::manage, &room).await?;
 
-    let Some(mut game_match) = GameMatch::query()
-        .filter(GameMatch::id.eq(match_id) & GameMatch::room_id.eq(room.id) & GameMatch::status.eq(MatchStatus::Active))
-        .first()
-        .await?
-    else {
-        laravel::abort!(404, "Active match not found in this room.");
-    };
-
     let room_code = room.code.clone();
+    let room_id = room.id;
     db::transaction(async |_| {
+        let Some(mut game_match) = GameMatch::query()
+            .filter(
+                GameMatch::id.eq(match_id) & GameMatch::room_id.eq(room_id) & GameMatch::status.eq(MatchStatus::Active),
+            )
+            .lock_for_update()
+            .first()
+            .await?
+        else {
+            laravel::abort!(404, "Active match not found in this room.");
+        };
+
         let now = laravel::now().timestamp();
         update!(game_match {
             status: MatchStatus::Aborted,

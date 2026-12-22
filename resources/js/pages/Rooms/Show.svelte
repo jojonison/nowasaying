@@ -315,7 +315,7 @@
                 {#if activeMatch}
                     <Badge variant="default">In Match · {activeMatch.gameLabel}</Badge>
                 {:else}
-                    <Badge variant="secondary">Open Lobby</Badge>
+                    <Badge variant="secondary">Open Room</Badge>
                 {/if}
                 {#if myRole === 'spectator'}
                     <Badge variant="outline" class="gap-1">
@@ -640,7 +640,7 @@
                             mySeatId={null}
                             mySubmission={null}
                             isSpectator={myRole === 'spectator'}
-                            onBackToLobby={() => (dismissedCompletedMatchId = completedWordyMatch.id)}
+                            onBackToRoom={() => (dismissedCompletedMatchId = completedWordyMatch.id)}
                         />
                     {/if}
                     <Card>

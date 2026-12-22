@@ -671,6 +671,7 @@
                                             <th class="px-2 pb-2 text-right font-medium">Wins</th>
                                             <th class="px-2 pb-2 text-right font-medium">Tongits</th>
                                             <th class="px-2 pb-2 text-right font-medium">Fight</th>
+                                            <th class="px-2 pb-2 text-right font-medium">Stock</th>
                                             <th class="px-2 pb-2 text-right font-medium">Burned</th>
                                             <th class="pb-2 pl-2 text-right font-medium">Best Streak</th>
                                         </tr>
@@ -701,6 +702,7 @@
                                                 </td>
                                                 <td class="px-2 py-2.5 text-right tabular-nums">{row.tongitsWins}</td>
                                                 <td class="px-2 py-2.5 text-right tabular-nums">{row.fightWins}</td>
+                                                <td class="px-2 py-2.5 text-right tabular-nums">{row.stockOutWins}</td>
                                                 <td class="px-2 py-2.5 text-right tabular-nums">{row.timesBurned}</td>
                                                 <td class="py-2.5 pl-2 text-right tabular-nums">
                                                     {row.longestWinStreak}

@@ -5,6 +5,7 @@
         cardKey,
         sortCardsByRank,
         sortCardsBySuit,
+        type CardRankOrder,
         type CardSize,
         type PlayingCardData,
     } from './types';
@@ -16,6 +17,7 @@
         mustIncludeKey?: string | null;
         size?: CardSize;
         maxSelectable?: number;
+        rankOrder?: CardRankOrder;
     }
 
     let {
@@ -25,12 +27,15 @@
         mustIncludeKey = null,
         size = 'md',
         maxSelectable = 5,
+        rankOrder = 'pusoy',
     }: Props = $props();
 
     let sortMode = $state<'rank' | 'suit'>('rank');
 
     const sortedCards = $derived(
-        sortMode === 'rank' ? sortCardsByRank(cards) : sortCardsBySuit(cards),
+        sortMode === 'rank'
+            ? sortCardsByRank(cards, rankOrder)
+            : sortCardsBySuit(cards, rankOrder),
     );
 
     function toggleCard(key: string) {

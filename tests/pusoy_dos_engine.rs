@@ -314,12 +314,13 @@ fn straight_hierarchy_ace_high_vs_two_high() {
         );
     }
 
-    // Straight Flush follows straight order, while Royal Flush remains strictly above Straight Flush.
+    // Under AceLow, suited 2-3-4-5-6 is the highest straight flush and beats suited 10-J-Q-K-A.
     let sf_9_k = classify_combo(&cards(&["9C", "10C", "JC", "QC", "KC"]), &two_high).unwrap();
     let sf_2_6 = classify_combo(&cards(&["2C", "3C", "4C", "5C", "6C"]), &two_high).unwrap();
-    let royal_c = classify_combo(&cards(&["10C", "JC", "QC", "KC", "AC"]), &two_high).unwrap();
+    let sf_broadway = classify_combo(&cards(&["10C", "JC", "QC", "KC", "AC"]), &two_high).unwrap();
     assert!(can_beat(&sf_2_6, &sf_9_k, &two_high));
-    assert!(can_beat(&royal_c, &sf_2_6, &two_high));
+    assert!(can_beat(&sf_2_6, &sf_broadway, &two_high));
+    assert!(can_beat(&sf_broadway, &sf_9_k, &two_high));
 }
 
 #[test]
@@ -583,4 +584,41 @@ fn play_to_last_skips_exited_seat_when_beaten_and_handles_skip_and_forfeit() {
     assert_eq!(forfeit_out.standings[3].seat_id, 4);
     assert_eq!(forfeit_out.standings[3].placement, 4);
     assert_eq!(forfeit_out.standings[3].outcome, "forfeited");
+}
+
+#[test]
+fn ace_low_suited_two_to_six_beats_suited_broadway_and_ranks_higher() {
+    let ace_low = PusoyDosRules {
+        straight_order: StraightOrder::AceLow,
+        ..default_rules()
+    };
+    let ace_high = PusoyDosRules {
+        straight_order: StraightOrder::AceHigh,
+        ..default_rules()
+    };
+
+    let sf_two_six = classify_combo(&cards(&["2C", "3C", "4C", "5C", "6C"]), &ace_low).unwrap();
+    let sf_wheel = classify_combo(&cards(&["AC", "2C", "3C", "4C", "5C"]), &ace_low).unwrap();
+    let sf_broadway = classify_combo(&cards(&["10D", "JD", "QD", "KD", "AD"]), &ace_low).unwrap();
+
+    assert_eq!(sf_two_six.five_card_category(), Some(FiveCardCategory::StraightFlush));
+    assert_eq!(sf_wheel.five_card_category(), Some(FiveCardCategory::StraightFlush));
+    assert_eq!(sf_broadway.five_card_category(), Some(FiveCardCategory::StraightFlush));
+
+    assert!(can_beat(&sf_two_six, &sf_broadway, &ace_low));
+    assert!(can_beat(&sf_wheel, &sf_broadway, &ace_low));
+    assert!(can_beat(&sf_two_six, &sf_wheel, &ace_low));
+    assert!(sf_two_six.rank_score() > sf_wheel.rank_score());
+    assert!(sf_wheel.rank_score() > sf_broadway.rank_score());
+
+    // Under AceHigh, suited 10-J-Q-K-A remains a Royal Flush and beats suited 2-3-4-5-6.
+    let rf_broadway = classify_combo(&cards(&["10C", "JC", "QC", "KC", "AC"]), &ace_high).unwrap();
+    let sf_two_six_ah = classify_combo(&cards(&["2D", "3D", "4D", "5D", "6D"]), &ace_high).unwrap();
+    assert_eq!(rf_broadway.five_card_category(), Some(FiveCardCategory::RoyalFlush));
+    assert_eq!(
+        sf_two_six_ah.five_card_category(),
+        Some(FiveCardCategory::StraightFlush)
+    );
+    assert!(can_beat(&rf_broadway, &sf_two_six_ah, &ace_high));
+    assert!(rf_broadway.rank_score() > sf_two_six_ah.rank_score());
 }

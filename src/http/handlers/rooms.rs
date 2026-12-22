@@ -147,11 +147,22 @@ pub async fn open_room_directory() -> laravel::Result<Vec<RoomDirectoryEntry>> {
         .get()
         .await?;
 
+    let room_ids: Vec<u64> = rooms.iter().map(|r| r.id).collect();
+    let active_matches = GameMatch::query()
+        .filter(GameMatch::room_id.is_in(&room_ids) & GameMatch::status.eq(MatchStatus::Active))
+        .order_by(GameMatch::id.desc())
+        .get()
+        .await?;
+    let mut active_by_room = std::collections::HashMap::with_capacity(active_matches.len());
+    for game_match in active_matches {
+        active_by_room.entry(game_match.room_id).or_insert(game_match);
+    }
+
     let mut entries = Vec::with_capacity(rooms.len());
     for room in rooms {
         let host_username = room.host.username.clone();
         let player_count = room.memberships.len();
-        let active_match = room.active_match().await?;
+        let active_match = active_by_room.get(&room.id);
         entries.push(RoomDirectoryEntry {
             id: room.id,
             code: room.code,
@@ -160,8 +171,8 @@ pub async fn open_room_directory() -> laravel::Result<Vec<RoomDirectoryEntry>> {
             selected_game: room.selected_game,
             selected_game_label: room.selected_game.label(),
             has_active_match: active_match.is_some(),
-            active_match_game: active_match.as_ref().map(|m| m.game),
-            active_match_game_label: active_match.as_ref().map(|m| m.game.label()),
+            active_match_game: active_match.map(|m| m.game),
+            active_match_game_label: active_match.map(|m| m.game.label()),
         });
     }
 
@@ -512,10 +523,23 @@ pub async fn ensure_membership(room: &Room, player_id: u64) -> laravel::Result<(
 
     db::transaction(async |_| {
         let active_match = room.active_match().await?;
-        let role = if active_match.is_some() {
-            RoomMembershipRole::Spectator
-        } else {
-            RoomMembershipRole::Seated
+        let role = match active_match.as_ref() {
+            Some(game_match) => {
+                let has_active_seat = Seat::query()
+                    .filter(
+                        Seat::match_id.eq(game_match.id)
+                            & Seat::player_id.eq(player_id)
+                            & Seat::status.eq(SeatStatus::Active),
+                    )
+                    .exists()
+                    .await?;
+                if has_active_seat {
+                    RoomMembershipRole::Seated
+                } else {
+                    RoomMembershipRole::Spectator
+                }
+            }
+            None => RoomMembershipRole::Seated,
         };
 
         let now = laravel::now().timestamp();

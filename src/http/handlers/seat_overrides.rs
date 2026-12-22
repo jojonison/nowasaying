@@ -12,14 +12,23 @@ use crate::games::wordy::{RackGenerator, Wordlist};
 use crate::http::handlers::{room_memberships, rooms, tongits, wordy};
 use crate::models::{GameKind, GameMatch, MatchStatus, Player, Room, RoomPolicy, Seat, SeatStatus};
 
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ForfeitSeatInput {
+    #[serde(default)]
+    pub kick: bool,
+}
+
 pub async fn skip(
     Params((raw_code, seat_id)): Params<(String, u64)>,
     player: Authenticated<Player>,
 ) -> laravel::Result<Redirect> {
-    let (room, mut game_match, seats, seat_idx) = load_active_seat(&raw_code, seat_id, &player).await?;
+    let room = load_managed_room(&raw_code, &player).await?;
     let room_code = room.code.clone();
+    let room_id = room.id;
 
     db::transaction(async |_| {
+        let (mut game_match, seats, seat_idx) = load_locked_active_seat(room_id, seat_id).await?;
         let mut reason = "seat_skipped";
         if game_match.game == GameKind::PusoyDos {
             let state: PusoyDosState = serde_json::from_value(game_match.state.clone())
@@ -116,25 +125,23 @@ pub async fn forfeit(
     player: Authenticated<Player>,
     wordlist: Inject<dyn Wordlist>,
     rack_generator: Inject<dyn RackGenerator>,
-    request: Request,
+    Valid(form): Valid<ForfeitSeatInput>,
 ) -> laravel::Result<Redirect> {
-    let kick = request
-        .json::<serde_json::Value>()
-        .ok()
-        .and_then(|v| v.get("kick").and_then(|k| k.as_bool()))
-        .unwrap_or(false);
-
-    let (room, mut game_match, seats, seat_idx) = load_active_seat(&raw_code, seat_id, &player).await?;
-    let target_player_id = seats[seat_idx].player_id;
-    let was_current = game_match.current_seat_id == Some(seat_id);
-    let fallback_next_seat_id = if was_current {
-        next_active_seat_id(&seats, seat_idx)
-    } else {
-        game_match.current_seat_id
-    };
+    let kick = form.kick;
+    let room = load_managed_room(&raw_code, &player).await?;
     let room_code = room.code.clone();
+    let room_id = room.id;
 
-    db::transaction(async |_| {
+    let target_player_id = db::transaction(async |_| {
+        let (mut game_match, seats, seat_idx) = load_locked_active_seat(room_id, seat_id).await?;
+        let target_player_id = seats[seat_idx].player_id;
+        let was_current = game_match.current_seat_id == Some(seat_id);
+        let fallback_next_seat_id = if was_current {
+            next_active_seat_id(&seats, seat_idx)
+        } else {
+            game_match.current_seat_id
+        };
+
         let mut seat = Seat::find_or_fail(seat_id).await?;
         update!(seat {
             status: SeatStatus::Forfeited,
@@ -218,26 +225,24 @@ pub async fn forfeit(
                 &*rack_generator,
             )
             .await?;
-            if was_current && game_match.status == MatchStatus::Active {
-                update!(game_match {
-                    current_seat_id: fallback_next_seat_id,
-                })
+            if game_match.status == MatchStatus::Active {
+                if was_current {
+                    update!(game_match {
+                        current_seat_id: fallback_next_seat_id,
+                    })
+                    .await?;
+                }
+
+                // `wordy::handle_forfeit_in_tx` already dispatches `MatchUpdated` when completing.
+                MatchUpdated {
+                    code: room_code,
+                    match_id: game_match.id,
+                    status: "active".into(),
+                    reason: "seat_forfeited".into(),
+                }
+                .dispatch()
                 .await?;
             }
-
-            MatchUpdated {
-                code: room_code,
-                match_id: game_match.id,
-                status: if game_match.status == MatchStatus::Completed {
-                    "completed"
-                } else {
-                    "active"
-                }
-                .into(),
-                reason: "seat_forfeited".into(),
-            }
-            .dispatch()
-            .await?;
         } else if game_match.game == GameKind::Tongits {
             let state: TongitsState = serde_json::from_value(game_match.state.clone())
                 .map_err(|err| laravel::Error::msg(format!("Corrupt Tongits state: {err}")))?;
@@ -317,7 +322,7 @@ pub async fn forfeit(
             .dispatch()
             .await?;
         }
-        Ok::<_, laravel::Error>(())
+        Ok::<_, laravel::Error>(target_player_id)
     })
     .await?;
 
@@ -328,18 +333,23 @@ pub async fn forfeit(
     Ok(redirect!(rooms::show, room.code))
 }
 
-async fn load_active_seat(
-    raw_code: &str,
-    seat_id: u64,
-    player: &Authenticated<Player>,
-) -> laravel::Result<(Room, GameMatch, Vec<Seat>, usize)> {
+async fn load_managed_room(raw_code: &str, player: &Authenticated<Player>) -> laravel::Result<Room> {
     let Some(room) = Room::find_open_by_code(raw_code).await? else {
         laravel::abort!(404, "Room not found or closed.");
     };
 
     player.authorize(RoomPolicy::manage, &room).await?;
+    Ok(room)
+}
 
-    let Some(game_match) = room.active_match().await? else {
+async fn load_locked_active_seat(room_id: u64, seat_id: u64) -> laravel::Result<(GameMatch, Vec<Seat>, usize)> {
+    let Some(game_match) = GameMatch::query()
+        .filter(GameMatch::room_id.eq(room_id) & GameMatch::status.eq(MatchStatus::Active))
+        .order_by(GameMatch::id.desc())
+        .lock_for_update()
+        .first()
+        .await?
+    else {
         laravel::abort!(404, "No active match in this room.");
     };
     if game_match.status != MatchStatus::Active {
@@ -351,7 +361,7 @@ async fn load_active_seat(
         laravel::abort!(404, "Seat not found in active match.");
     };
 
-    Ok((room, game_match, seats, idx))
+    Ok((game_match, seats, idx))
 }
 
 fn next_active_seat_id(seats: &[Seat], current_idx: usize) -> Option<u64> {

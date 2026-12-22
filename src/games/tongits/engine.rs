@@ -647,20 +647,16 @@ pub fn deal_next_hand(state: TongitsState, deck: Vec<Card>) -> Result<TongitsSta
     if state.public.phase != TongitsPhase::HandOver {
         return Err(TongitsError::NotHandOver);
     }
-    let seats: Vec<SeatSnapshot> = state
+    let active_seats: Vec<SeatSnapshot> = state
         .public
         .seats
         .iter()
+        .filter(|s| s.status == SeatStatus::Active)
         .map(|s| SeatSnapshot {
             id: s.seat_id,
             player_id: s.player_id,
             status: s.status,
         })
-        .collect();
-    let active_seats: Vec<SeatSnapshot> = seats
-        .iter()
-        .filter(|s| s.status == SeatStatus::Active)
-        .cloned()
         .collect();
     let dealer_seat_id = state
         .public
@@ -669,7 +665,7 @@ pub fn deal_next_hand(state: TongitsState, deck: Vec<Card>) -> Result<TongitsSta
         .or_else(|| active_seats.first().map(|s| s.id))
         .ok_or(TongitsError::InvalidDealer)?;
 
-    let mut next = deal_tongits(&seats, dealer_seat_id, deck, state.public.jackpot_mode)?;
+    let mut next = deal_tongits(&active_seats, dealer_seat_id, deck, state.public.jackpot_mode)?;
     next.public.hand_number = state.public.hand_number + 1;
     next.public.streak_player_id = state.public.streak_player_id;
     next.public.streak_seat_id = state.public.streak_seat_id;
@@ -1465,8 +1461,13 @@ fn complete_win_with_method(
                 .get(&seat.seat_id.to_string())
                 .map(|v| v.as_slice())
                 .unwrap_or(&[]);
-            let eval = evaluate_secret_melds(cards);
             let revealed = revealed_seat_ids.contains(&seat.seat_id);
+            let (deadwood, secret_melds, deadwood_cards) = if revealed {
+                let eval = evaluate_secret_melds(cards);
+                (eval.deadwood, eval.secret_melds, eval.deadwood_cards)
+            } else {
+                (0, Vec::new(), Vec::new())
+            };
             let outcome = if seat.seat_id == winner_seat_id {
                 winner_outcome.to_string()
             } else if seat.status == SeatStatus::Forfeited {
@@ -1482,10 +1483,10 @@ fn complete_win_with_method(
                 placement: if seat.seat_id == winner_seat_id { 1 } else { 2 },
                 outcome,
                 hand_count: cards.len(),
-                deadwood: eval.deadwood,
+                deadwood,
                 is_burned: seat.is_burned,
-                secret_melds: if revealed { eval.secret_melds } else { Vec::new() },
-                deadwood_cards: if revealed { eval.deadwood_cards } else { Vec::new() },
+                secret_melds,
+                deadwood_cards,
                 revealed,
                 fight_role: None,
             }

@@ -30,7 +30,7 @@ pub async fn play(
     player: Authenticated<Player>,
     Valid(form): Valid<PlayCardsInput>,
 ) -> laravel::Result<Redirect> {
-    let (room, mut game_match, seats, acting_seat) = load_turn_context(&raw_code, match_id, &player).await?;
+    let room = load_open_member_room(&raw_code, player.id).await?;
 
     let mut played_cards = Vec::with_capacity(form.cards.len());
     for card_input in &form.cards {
@@ -39,39 +39,44 @@ pub async fn play(
         played_cards.push(Card::new(rank, suit));
     }
 
-    let state: PusoyDosState = serde_json::from_value(game_match.state.clone())
-        .map_err(|err| laravel::Error::msg(format!("Corrupt Pusoy Dos state: {err}")))?;
-    let snapshots: Vec<SeatSnapshot> = seats
-        .iter()
-        .map(|s| SeatSnapshot {
-            id: s.id,
-            player_id: s.player_id,
-            status: s.status,
-        })
-        .collect();
-
-    let outcome = match apply_play(state, &snapshots, acting_seat.id, &played_cards) {
-        Ok(outcome) => outcome,
-        Err(PlayError::NotYourTurn) => laravel::abort!(403, "It is not your turn."),
-        Err(err) => invalid!("cards" => err.to_string()),
-    };
-
     let room_code = room.code.clone();
-    let new_state_json = serde_json::to_value(&outcome.state)
-        .map_err(|err| laravel::Error::msg(format!("Failed to serialize Pusoy Dos state: {err}")))?;
-    let five_card_record = outcome.combo.five_card_category().zip(outcome.combo.rank_score());
-    let five_card_json = serde_json::to_value(outcome.combo.sorted_cards())
-        .map_err(|err| laravel::Error::msg(format!("Failed to serialize cards: {err}")))?;
-    let next_seat_id = outcome.state.public.current_seat_id;
+    let room_id = room.id;
+    let player_id = player.id;
 
     db::transaction(async |_| {
+        let (mut game_match, seats, acting_seat) = load_locked_turn_context(room_id, match_id, player_id).await?;
+
+        let state: PusoyDosState = serde_json::from_value(game_match.state.clone())
+            .map_err(|err| laravel::Error::msg(format!("Corrupt Pusoy Dos state: {err}")))?;
+        let snapshots: Vec<SeatSnapshot> = seats
+            .iter()
+            .map(|s| SeatSnapshot {
+                id: s.id,
+                player_id: s.player_id,
+                status: s.status,
+            })
+            .collect();
+
+        let outcome = match apply_play(state, &snapshots, acting_seat.id, &played_cards) {
+            Ok(outcome) => outcome,
+            Err(PlayError::NotYourTurn) => laravel::abort!(403, "It is not your turn."),
+            Err(err) => invalid!("cards" => err.to_string()),
+        };
+
+        let new_state_json = serde_json::to_value(&outcome.state)
+            .map_err(|err| laravel::Error::msg(format!("Failed to serialize Pusoy Dos state: {err}")))?;
+        let five_card_record = outcome.combo.five_card_category().zip(outcome.combo.rank_score());
+        let five_card_json = serde_json::to_value(outcome.combo.sorted_cards())
+            .map_err(|err| laravel::Error::msg(format!("Failed to serialize cards: {err}")))?;
+        let next_seat_id = outcome.state.public.current_seat_id;
+
         if let Some((category, rank_score)) = five_card_record {
             create!(PusoyDosHand {
                 match_id: game_match.id,
-                player_id: player.id,
+                player_id,
                 category: category.as_str(),
                 rank_score,
-                cards: five_card_json.clone(),
+                cards: five_card_json,
             })
             .await?;
         }
@@ -89,7 +94,7 @@ pub async fn play(
 
             update!(game_match {
                 status: MatchStatus::Completed,
-                state: new_state_json.clone(),
+                state: new_state_json,
                 current_seat_id: None::<u64>,
                 winner_player_id: outcome.winner_player_id,
                 ended_at: Some(now),
@@ -121,7 +126,7 @@ pub async fn play(
             }
 
             update!(game_match {
-                state: new_state_json.clone(),
+                state: new_state_json,
                 current_seat_id: next_seat_id,
             })
             .await?;
@@ -147,33 +152,37 @@ pub async fn pass(
     Params((raw_code, match_id)): Params<(String, u64)>,
     player: Authenticated<Player>,
 ) -> laravel::Result<Redirect> {
-    let (room, mut game_match, seats, acting_seat) = load_turn_context(&raw_code, match_id, &player).await?;
-
-    let state: PusoyDosState = serde_json::from_value(game_match.state.clone())
-        .map_err(|err| laravel::Error::msg(format!("Corrupt Pusoy Dos state: {err}")))?;
-    let snapshots: Vec<SeatSnapshot> = seats
-        .iter()
-        .map(|s| SeatSnapshot {
-            id: s.id,
-            player_id: s.player_id,
-            status: s.status,
-        })
-        .collect();
-
-    let (next_state, trick_cleared) = match apply_pass(state, &snapshots, acting_seat.id) {
-        Ok(res) => res,
-        Err(PlayError::NotYourTurn) => laravel::abort!(403, "It is not your turn."),
-        Err(err) => invalid!("pass" => err.to_string()),
-    };
-
+    let room = load_open_member_room(&raw_code, player.id).await?;
     let room_code = room.code.clone();
-    let new_state_json = serde_json::to_value(&next_state)
-        .map_err(|err| laravel::Error::msg(format!("Failed to serialize Pusoy Dos state: {err}")))?;
-    let next_seat_id = next_state.public.current_seat_id;
+    let room_id = room.id;
+    let player_id = player.id;
 
     db::transaction(async |_| {
+        let (mut game_match, seats, acting_seat) = load_locked_turn_context(room_id, match_id, player_id).await?;
+
+        let state: PusoyDosState = serde_json::from_value(game_match.state.clone())
+            .map_err(|err| laravel::Error::msg(format!("Corrupt Pusoy Dos state: {err}")))?;
+        let snapshots: Vec<SeatSnapshot> = seats
+            .iter()
+            .map(|s| SeatSnapshot {
+                id: s.id,
+                player_id: s.player_id,
+                status: s.status,
+            })
+            .collect();
+
+        let (next_state, trick_cleared) = match apply_pass(state, &snapshots, acting_seat.id) {
+            Ok(res) => res,
+            Err(PlayError::NotYourTurn) => laravel::abort!(403, "It is not your turn."),
+            Err(err) => invalid!("pass" => err.to_string()),
+        };
+
+        let new_state_json = serde_json::to_value(&next_state)
+            .map_err(|err| laravel::Error::msg(format!("Failed to serialize Pusoy Dos state: {err}")))?;
+        let next_seat_id = next_state.public.current_seat_id;
+
         update!(game_match {
-            state: new_state_json.clone(),
+            state: new_state_json,
             current_seat_id: next_seat_id,
         })
         .await?;
@@ -194,34 +203,37 @@ pub async fn pass(
     Ok(redirect!(rooms::show, room.code))
 }
 
-async fn load_turn_context(
-    raw_code: &str,
-    match_id: u64,
-    player: &Authenticated<Player>,
-) -> laravel::Result<(Room, GameMatch, Vec<Seat>, Seat)> {
+async fn load_open_member_room(raw_code: &str, player_id: u64) -> laravel::Result<Room> {
     let Some(room) = Room::find_open_by_code(raw_code).await? else {
         laravel::abort!(404, "Room not found or closed.");
     };
+    if !room.is_member(player_id).await? {
+        laravel::abort!(403, "You are not a member of this room.");
+    }
+    Ok(room)
+}
 
+async fn load_locked_turn_context(
+    room_id: u64,
+    match_id: u64,
+    player_id: u64,
+) -> laravel::Result<(GameMatch, Vec<Seat>, Seat)> {
     let Some(game_match) = GameMatch::query()
         .filter(
             GameMatch::id.eq(match_id)
-                & GameMatch::room_id.eq(room.id)
+                & GameMatch::room_id.eq(room_id)
                 & GameMatch::game.eq(GameKind::PusoyDos)
                 & GameMatch::status.eq(MatchStatus::Active),
         )
+        .lock_for_update()
         .first()
         .await?
     else {
         laravel::abort!(404, "Active Pusoy Dos match not found in this room.");
     };
 
-    if !room.is_member(player.id).await? {
-        laravel::abort!(403, "You are not a member of this room.");
-    }
-
     let seats = game_match.seats_in_order().await?;
-    let Some(acting_seat) = seats.iter().find(|s| s.player_id == player.id).cloned() else {
+    let Some(acting_seat) = seats.iter().find(|s| s.player_id == player_id).cloned() else {
         laravel::abort!(403, "Spectators cannot play in an active match.");
     };
     if acting_seat.status != SeatStatus::Active {
@@ -231,5 +243,5 @@ async fn load_turn_context(
         laravel::abort!(403, "It is not your turn.");
     }
 
-    Ok((room, game_match, seats, acting_seat))
+    Ok((game_match, seats, acting_seat))
 }

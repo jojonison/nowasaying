@@ -22,7 +22,7 @@
         mySeatId: number | null;
         mySubmission: WordyMySubmission | null;
         isSpectator: boolean;
-        onBackToLobby?: () => void;
+        onBackToRoom?: () => void;
     }
 
     let {
@@ -34,7 +34,7 @@
         mySeatId,
         mySubmission,
         isSpectator,
-        onBackToLobby,
+        onBackToRoom,
     }: Props = $props();
 
     let draft = $state('');
@@ -580,9 +580,9 @@
                             {/each}
                         </ul>
 
-                        {#if onBackToLobby}
+                        {#if onBackToRoom}
                             <div class="flex justify-end pt-1">
-                                <Button onclick={onBackToLobby}>Back to Room Lobby</Button>
+                                <Button onclick={onBackToRoom}>Back to Room</Button>
                             </div>
                         {/if}
                     </div>

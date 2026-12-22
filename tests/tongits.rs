@@ -602,6 +602,12 @@ async fn fight_all_fold_and_challenge_tie_persist_stats(app: Application) -> lar
     let fold_state: TongitsState = serde_json::from_value(done_fold.state).expect("state");
     assert_eq!(fold_state.public.win_method.as_deref(), Some("fight"));
     assert_eq!(fold_state.public.win_reason.as_deref(), Some("fight_fold"));
+    for entry in &fold_state.public.standings {
+        assert!(!entry.revealed);
+        assert_eq!(entry.deadwood, 0);
+        assert!(entry.secret_melds.is_empty());
+        assert!(entry.deadwood_cards.is_empty());
+    }
 
     let (results, melds) = app
         .scope(async || {
@@ -990,6 +996,62 @@ async fn jackpot_mode_tracks_streak_resets_on_opponent_win_and_completes_on_two_
         .await?;
     assert_eq!(results.len(), 6);
     assert_eq!(melds.len(), 12);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn forfeit_win_hides_deadwood_and_aborted_match_does_not_affect_rotation(
+    app: Application,
+) -> laravel::Result<()> {
+    let (room, players) = setup_tongits_room(&app, 4).await?;
+
+    // Match 1 completes with players[0..3] seated; players[0] wins by forfeit.
+    app.post(format!("/rooms/{}/matches", room.code))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+    let (gm1, seats1) = active_match_and_seats(&app, room.id).await?;
+    app.post(format!("/rooms/{}/seats/{}/forfeit", room.code, seats1[1].id))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+    app.post(format!("/rooms/{}/seats/{}/forfeit", room.code, seats1[2].id))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+    let done1 = app.scope(async || GameMatch::find_or_fail(gm1.id).await).await?;
+    assert_eq!(done1.status, MatchStatus::Completed);
+    let st1: TongitsState = serde_json::from_value(done1.state).expect("done1 state");
+    for entry in &st1.public.standings {
+        assert!(!entry.revealed);
+        assert_eq!(entry.deadwood, 0);
+        assert!(entry.secret_melds.is_empty());
+        assert!(entry.deadwood_cards.is_empty());
+    }
+
+    // Match 2 rotates players[3] in (alongside winner players[0] and players[1]), then is aborted.
+    app.post(format!("/rooms/{}/matches", room.code))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+    let (gm2, seats2) = active_match_and_seats(&app, room.id).await?;
+    let seated2: Vec<u64> = seats2.iter().map(|s| s.player_id).collect();
+    assert!(seated2.contains(&players[0].id));
+    assert!(seated2.contains(&players[3].id));
+    app.post(format!("/rooms/{}/matches/{}/abort", room.code, gm2.id))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+
+    // Match 3 must still rotate relative to completed Match 1, NOT aborted Match 2.
+    app.post(format!("/rooms/{}/matches", room.code))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+    let (_gm3, seats3) = active_match_and_seats(&app, room.id).await?;
+    let seated3: Vec<u64> = seats3.iter().map(|s| s.player_id).collect();
+    assert_eq!(seated3, seated2);
 
     Ok(())
 }

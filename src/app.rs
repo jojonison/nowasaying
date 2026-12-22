@@ -6,7 +6,7 @@ use laravel::{Application, inertia, model};
 use crate::config::services::WordyConfig;
 use crate::games::cards::{DeckShuffler, RandomDeckShuffler};
 use crate::games::wordy::{DefaultRackGenerator, RackGenerator, Wordlist, WordlistService};
-use crate::http::middleware::{HandleInertiaRequests, example_middleware};
+use crate::http::middleware::HandleInertiaRequests;
 use crate::models::Player;
 use crate::routes;
 
@@ -37,8 +37,7 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_middleware(|middleware, _| {
             middleware.web(|web| {
-                web.append(inertia::middleware(HandleInertiaRequests))
-                    .append(example_middleware);
+                web.append(inertia::middleware(HandleInertiaRequests));
             });
         })
         .booted(async |app| {

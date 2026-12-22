@@ -533,3 +533,42 @@ async fn forfeited_wordy_seat_cannot_submit_and_remaining_players_advance(app: A
 
     Ok(())
 }
+
+#[laravel::test]
+async fn wordy_forfeit_completing_match_broadcasts_match_updated_once(app: Application) -> laravel::Result<()> {
+    let broadcasts = laravel::broadcast::fake();
+    app.freeze_time();
+    app.swap_as(fixed_wordlist(&["cat"]));
+    app.swap_as(SequenceRackGenerator::single(vec!['C', 'A', 'T', 'S', 'E', 'R', 'O']));
+
+    let (code, players) = create_room_and_players(&app, 2).await?;
+    let match_id = launch_wordy_with_settings(&app, &players[0], &code, 7, 10, 3).await?;
+
+    let seats = app
+        .scope(async || {
+            let m = GameMatch::find_or_fail(match_id).await?;
+            m.seats_in_order().await
+        })
+        .await?;
+    let p1_seat = seats.iter().find(|s| s.player_id == players[1].id).unwrap();
+
+    let before = broadcasts
+        .broadcasted::<app::events::MatchUpdated>()
+        .into_iter()
+        .filter(|e| e.payload["match_id"] == match_id)
+        .count();
+
+    app.post(format!("/rooms/{code}/seats/{}/forfeit", p1_seat.id))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+
+    let after = broadcasts
+        .broadcasted::<app::events::MatchUpdated>()
+        .into_iter()
+        .filter(|e| e.payload["match_id"] == match_id)
+        .count();
+    assert_eq!(after - before, 1, "expected exactly one MatchUpdated broadcast");
+
+    Ok(())
+}

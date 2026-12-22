@@ -4,7 +4,6 @@ use serde::Serialize;
 
 use crate::models::{Player, Room};
 
-pub const MAX_ROOM_MESSAGE_LEN: usize = 500;
 pub const RECENT_ROOM_MESSAGES_LIMIT: usize = 100;
 
 #[model(table = "room_messages")]
