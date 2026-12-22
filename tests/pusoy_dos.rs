@@ -481,3 +481,242 @@ async fn full_match_completion_ranks_remaining_players_and_persists_five_card_ha
 
     Ok(())
 }
+
+#[laravel::test]
+async fn host_toggles_all_four_rules_and_bombs_work_when_enabled(app: Application) -> laravel::Result<()> {
+    let (room, players) = setup_room_with_players(&app, 3).await?;
+
+    let seat0_c = [
+        "3C", "2C", "8C", "9C", "10C", "JC", "QC", "KC", "AC", "3D", "3S", "6D", "7D",
+    ];
+    let seat1_c = [
+        "4S", "5S", "6S", "7S", "8S", "9S", "10S", "JS", "QS", "KS", "AS", "2S", "2D",
+    ];
+    let seat2_c = [
+        "10H", "JH", "QH", "KH", "AH", "4C", "4H", "4D", "5H", "5D", "5C", "6H", "7H",
+    ];
+    let deck_c = build_deck(&[&seat0_c, &seat1_c, &seat2_c]);
+    app.swap_as(Arc::new(FixedDeckShuffler::new(deck_c.clone())) as Arc<dyn DeckShuffler>);
+
+    // Launch with default rules (bombs_enabled: false) -> Straight Flush bomb rejected with 422!
+    app.post(format!("/rooms/{}/matches", room.code))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+    let (gm_default, _) = active_match_and_seats(&app, room.id).await?;
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/play", room.code, gm_default.id))
+        .acting_as(&players[0])
+        .json(card_json(&["3C"]))
+        .await
+        .assert_redirect();
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/pass", room.code, gm_default.id))
+        .acting_as(&players[1])
+        .await
+        .assert_redirect();
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/pass", room.code, gm_default.id))
+        .acting_as(&players[2])
+        .await
+        .assert_redirect();
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/play", room.code, gm_default.id))
+        .acting_as(&players[0])
+        .json(card_json(&["2C"]))
+        .await
+        .assert_redirect();
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/play", room.code, gm_default.id))
+        .acting_as(&players[1])
+        .json(card_json(&["4S", "5S", "6S", "7S", "8S"]))
+        .await
+        .assert_status(422);
+    app.post(format!("/rooms/{}/matches/{}/abort", room.code, gm_default.id))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+
+    // Host toggles all 4 rules via PATCH /rooms/{code}/settings!
+    app.patch(format!("/rooms/{}/settings", room.code))
+        .acting_as(&players[0])
+        .json(json!({
+            "selected_game": "pusoy_dos",
+            "settings": {
+                "pusoy_dos": {
+                    "flush_tiebreak": "suit_first",
+                    "straight_order": "ace_low",
+                    "bombs_enabled": true,
+                    "end_mode": "play_to_last"
+                }
+            }
+        }))
+        .await
+        .assert_redirect();
+
+    app.swap_as(Arc::new(FixedDeckShuffler::new(deck_c)) as Arc<dyn DeckShuffler>);
+    app.post(format!("/rooms/{}/matches", room.code))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+    let (gm_rules, seats_rules) = active_match_and_seats(&app, room.id).await?;
+
+    // Active Match Inertia prop exposes all 4 active rules!
+    app.get(format!("/rooms/{}", room.code))
+        .acting_as(&players[0])
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .satisfies("pusoyDosState", |st: serde_json::Value| {
+            st["rules"]["flush_tiebreak"] == "suit_first"
+                && st["rules"]["straight_order"] == "ace_low"
+                && st["rules"]["bombs_enabled"] == true
+                && st["rules"]["end_mode"] == "play_to_last"
+        });
+
+    // Seat 0 opens 3C, everyone passes, Seat 0 leads single 2C.
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/play", room.code, gm_rules.id))
+        .acting_as(&players[0])
+        .json(card_json(&["3C"]))
+        .await
+        .assert_redirect();
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/pass", room.code, gm_rules.id))
+        .acting_as(&players[1])
+        .await
+        .assert_redirect();
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/pass", room.code, gm_rules.id))
+        .acting_as(&players[2])
+        .await
+        .assert_redirect();
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/play", room.code, gm_rules.id))
+        .acting_as(&players[0])
+        .json(card_json(&["2C"]))
+        .await
+        .assert_redirect();
+
+    // Seat 1 bombs single 2C with Straight Flush (4S-5S-6S-7S-8S)!
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/play", room.code, gm_rules.id))
+        .acting_as(&players[1])
+        .json(card_json(&["4S", "5S", "6S", "7S", "8S"]))
+        .await
+        .assert_redirect();
+
+    // Seat 2 beats the Straight Flush bomb with Royal Flush of Hearts (10H-JH-QH-KH-AH)!
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/play", room.code, gm_rules.id))
+        .acting_as(&players[2])
+        .json(card_json(&["10H", "JH", "QH", "KH", "AH"]))
+        .await
+        .assert_redirect();
+
+    let (gm_after, _) = active_match_and_seats(&app, room.id).await?;
+    assert_eq!(gm_after.current_seat_id, Some(seats_rules[0].id));
+    let st: PusoyDosState = serde_json::from_value(gm_after.state).expect("valid state");
+    assert_eq!(st.public.trick.unwrap().last_category, "royal_flush");
+
+    // Both 5-card hands were persisted.
+    let hands = app
+        .scope(async || {
+            PusoyDosHand::query()
+                .filter(PusoyDosHand::match_id.eq(gm_rules.id))
+                .order_by(PusoyDosHand::rank_score.desc())
+                .get()
+                .await
+        })
+        .await?;
+    assert_eq!(hands.len(), 2);
+    assert_eq!(hands[0].category, "royal_flush");
+    assert_eq!(hands[1].category, "straight_flush");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn play_to_last_transfers_control_clockwise_and_completes_match(app: Application) -> laravel::Result<()> {
+    let (room, players) = setup_room_with_players(&app, 3).await?;
+
+    app.patch(format!("/rooms/{}/settings", room.code))
+        .acting_as(&players[0])
+        .json(json!({
+            "selected_game": "pusoy_dos",
+            "settings": { "pusoy_dos": { "end_mode": "play_to_last" } }
+        }))
+        .await
+        .assert_redirect();
+
+    // Seed a controlled Play-to-Last match near the end so every HTTP step is fast & crisp.
+    let seat0 = [
+        "3C", "4C", "5C", "6C", "7C", "8C", "9C", "10C", "JC", "QC", "KC", "AC", "2C",
+    ];
+    let seat1 = [
+        "3S", "4S", "5S", "6S", "7S", "8S", "9S", "10S", "JS", "QS", "KS", "AS", "2S",
+    ];
+    let seat2 = [
+        "3H", "4H", "5H", "6H", "7H", "8H", "9H", "10H", "JH", "QH", "KH", "AH", "2H",
+    ];
+    let deck = build_deck(&[&seat0, &seat1, &seat2]);
+    app.swap_as(Arc::new(FixedDeckShuffler::new(deck)) as Arc<dyn DeckShuffler>);
+
+    app.post(format!("/rooms/{}/matches", room.code))
+        .acting_as(&players[0])
+        .await
+        .assert_redirect();
+    let (mut gm, seats) = active_match_and_seats(&app, room.id).await?;
+
+    // Trim hands via DB so Seat 0 has 1 card (3C), Seat 1 has 1 card (4S), Seat 2 has 2 cards (5H, 6H).
+    app.scope(async || {
+        let mut st: PusoyDosState = serde_json::from_value(gm.state.clone()).expect("valid state");
+        st.private.hands.insert(seats[0].id, vec![card("3C")]);
+        st.private.hands.insert(seats[1].id, vec![card("4S")]);
+        st.private.hands.insert(seats[2].id, vec![card("5H"), card("6H")]);
+        st.public.seat_card_counts.insert(seats[0].id, 1);
+        st.public.seat_card_counts.insert(seats[1].id, 1);
+        st.public.seat_card_counts.insert(seats[2].id, 2);
+        let state_json = serde_json::to_value(&st).expect("serialize");
+        laravel::model::update!(gm { state: state_json }).await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    // Seat 0 plays 3C -> exits in 1st place! Match stays active, turn moves to Seat 1.
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/play", room.code, gm.id))
+        .acting_as(&players[0])
+        .json(card_json(&["3C"]))
+        .await
+        .assert_redirect();
+
+    let (gm_after_exit, _) = active_match_and_seats(&app, room.id).await?;
+    assert_eq!(gm_after_exit.status, MatchStatus::Active);
+    assert_eq!(gm_after_exit.current_seat_id, Some(seats[1].id));
+
+    // Seat 1 passes, Seat 2 passes -> Control transfers clockwise to Seat 1 (skipping exited Seat 0)!
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/pass", room.code, gm.id))
+        .acting_as(&players[1])
+        .await
+        .assert_redirect();
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/pass", room.code, gm.id))
+        .acting_as(&players[2])
+        .await
+        .assert_redirect();
+
+    let (gm_after_transfer, _) = active_match_and_seats(&app, room.id).await?;
+    let st_transfer: PusoyDosState = serde_json::from_value(gm_after_transfer.state).expect("valid");
+    assert!(st_transfer.public.trick.is_none());
+    assert_eq!(st_transfer.public.control_seat_id, Some(seats[1].id));
+    assert_eq!(gm_after_transfer.current_seat_id, Some(seats[1].id));
+
+    // Seat 1 plays its last card (4S) -> locks 2nd place, Seat 2 gets 3rd automatically, Match completes!
+    app.post(format!("/rooms/{}/matches/{}/pusoy-dos/play", room.code, gm.id))
+        .acting_as(&players[1])
+        .json(card_json(&["4S"]))
+        .await
+        .assert_redirect();
+
+    let completed = app.scope(async || GameMatch::find_or_fail(gm.id).await).await?;
+    assert_eq!(completed.status, MatchStatus::Completed);
+    assert_eq!(completed.winner_player_id, Some(players[0].id));
+
+    let final_seats = app.scope(async || completed.seats_in_order().await).await?;
+    assert_eq!(final_seats[0].placement, Some(1));
+    assert_eq!(final_seats[0].outcome.as_deref(), Some("win"));
+    assert_eq!(final_seats[1].placement, Some(2));
+    assert_eq!(final_seats[1].outcome.as_deref(), Some("loss"));
+    assert_eq!(final_seats[2].placement, Some(3));
+    assert_eq!(final_seats[2].outcome.as_deref(), Some("loss"));
+
+    Ok(())
+}

@@ -421,3 +421,45 @@ export interface PlayerWordyHighlights {
     totalSubmissions: number;
     validAccuracyPct: number;
 }
+
+export interface PusoyDosSummary {
+    totalMatches: number;
+    totalFiveCardHands: number;
+    avgCardsRemainingOnLoss: number;
+}
+
+export interface PusoyDosLeaderboardRow {
+    rank: number;
+    playerId: number;
+    username: string;
+    matchesPlayed: number;
+    wins: number;
+    winRate: number;
+    avgCardsRemainingOnLoss: number;
+}
+
+export interface PusoyDosBestHandRow {
+    id: number;
+    rank: number;
+    category: string;
+    categoryLabel: string;
+    rankScore: number;
+    cards: PlayingCardData[];
+    playerId: number;
+    username: string;
+    achievedAt: string;
+}
+
+export interface PusoyDosStatsView {
+    summary: PusoyDosSummary;
+    leaderboard: PusoyDosLeaderboardRow[];
+    topBestHands: PusoyDosBestHandRow[];
+}
+
+export interface PlayerPusoyDosHighlights {
+    matchesPlayed: number;
+    wins: number;
+    winRate: number;
+    avgCardsRemainingOnLoss: number;
+    bestHand: PusoyDosBestHandRow | null;
+}

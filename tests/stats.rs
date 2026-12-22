@@ -1,4 +1,4 @@
-use app::models::{GameKind, GameMatch, MatchStatus, Player, Room, RoomSettings, Seat, WordySubmission};
+use app::models::{GameKind, GameMatch, MatchStatus, Player, PusoyDosHand, Room, RoomSettings, Seat, WordySubmission};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::json;
@@ -472,7 +472,11 @@ async fn placeholder_game_tabs_render_cleanly(app: Application) -> laravel::Resu
         .assert_inertia()
         .component("Stats/Index")
         .equals("tab", "pusoy_dos")
-        .equals("pusoyDos", serde_json::Value::Null)
+        .equals("pusoyDos.summary.totalMatches", 0)
+        .equals("pusoyDos.summary.totalFiveCardHands", 0)
+        .equals("pusoyDos.summary.avgCardsRemainingOnLoss", 0.0)
+        .has_count("pusoyDos.leaderboard", 0)
+        .has_count("pusoyDos.topBestHands", 0)
         .equals("overall", serde_json::Value::Null)
         .equals("wordy", serde_json::Value::Null);
 
@@ -614,7 +618,11 @@ async fn player_profile_shows_record_game_breakdown_highlights_and_recent_matche
         .equals("wordyHighlights.validSubmissions", 1)
         .equals("wordyHighlights.totalSubmissions", 2)
         .equals("wordyHighlights.validAccuracyPct", 50.0)
-        .equals("pusoyDosHighlights", serde_json::Value::Null)
+        .equals("pusoyDosHighlights.matchesPlayed", 1)
+        .equals("pusoyDosHighlights.wins", 0)
+        .equals("pusoyDosHighlights.winRate", 0.0)
+        .equals("pusoyDosHighlights.avgCardsRemainingOnLoss", 0.0)
+        .equals("pusoyDosHighlights.bestHand", serde_json::Value::Null)
         .equals("tongitsHighlights", serde_json::Value::Null)
         .has_count("recentMatches", 3);
 
@@ -634,6 +642,293 @@ async fn player_profile_shows_record_game_breakdown_highlights_and_recent_matche
         .has_count("recentMatches", 2);
 
     let _ = m_pd_id;
+
+    Ok(())
+}
+
+fn hand_json(codes: &[&str]) -> serde_json::Value {
+    serde_json::Value::Array(
+        codes
+            .iter()
+            .map(|c| {
+                let card = app::games::cards::Card::parse_code(c).expect("valid card");
+                json!({ "rank": card.rank, "suit": card.suit })
+            })
+            .collect(),
+    )
+}
+
+#[laravel::test]
+async fn pusoy_dos_stats_and_player_highlights_rank_hands_and_filter_period(app: Application) -> laravel::Result<()> {
+    let base: Timestamp = "2026-12-22T15:00:00Z".parse().expect("valid timestamp");
+    app.travel_to(base);
+
+    let (alice, bob, carol) = app
+        .scope(async || {
+            let alice = Player::factory().create().await?;
+            let bob = Player::factory().create().await?;
+            let carol = Player::factory().create().await?;
+            let room = create_room_for(&alice).await?;
+
+            let yesterday = laravel::now().minus(1.day()).timestamp();
+            let today = laravel::now().timestamp();
+
+            // Yesterday completed match: Bob wins, Alice loses with 6 cards left, Carol loses with 10 cards left.
+            let m_yesterday = laravel::model::create!(GameMatch {
+                room_id: room.id,
+                game: GameKind::PusoyDos,
+                status: MatchStatus::Completed,
+                state: json!({
+                    "public": {
+                        "standings": [
+                            { "seat_id": 1, "player_id": bob.id, "placement": 1, "outcome": "win", "cards_remaining": 0 },
+                            { "seat_id": 2, "player_id": alice.id, "placement": 2, "outcome": "loss", "cards_remaining": 6 },
+                            { "seat_id": 3, "player_id": carol.id, "placement": 3, "outcome": "loss", "cards_remaining": 10 }
+                        ]
+                    }
+                }),
+                winner_player_id: Some(bob.id),
+                ended_at: Some(yesterday),
+            })
+            .await?;
+            for (idx, (p, pl, out)) in [(&bob, 1, "win"), (&alice, 2, "loss"), (&carol, 3, "loss")]
+                .into_iter()
+                .enumerate()
+            {
+                laravel::model::create!(Seat {
+                    match_id: m_yesterday.id,
+                    player_id: p.id,
+                    seat_order: idx as i32,
+                    placement: Some(pl),
+                    outcome: Some(out.to_string()),
+                })
+                .await?;
+            }
+
+            // Today completed match: Alice wins, Bob loses with 4 cards left.
+            let m_today = laravel::model::create!(GameMatch {
+                room_id: room.id,
+                game: GameKind::PusoyDos,
+                status: MatchStatus::Completed,
+                state: json!({
+                    "public": {
+                        "standings": [
+                            { "seat_id": 4, "player_id": alice.id, "placement": 1, "outcome": "win", "cards_remaining": 0 },
+                            { "seat_id": 5, "player_id": bob.id, "placement": 2, "outcome": "loss", "cards_remaining": 4 }
+                        ]
+                    }
+                }),
+                winner_player_id: Some(alice.id),
+                ended_at: Some(today),
+            })
+            .await?;
+            for (idx, (p, pl, out)) in [(&alice, 1, "win"), (&bob, 2, "loss")].into_iter().enumerate() {
+                laravel::model::create!(Seat {
+                    match_id: m_today.id,
+                    player_id: p.id,
+                    seat_order: idx as i32,
+                    placement: Some(pl),
+                    outcome: Some(out.to_string()),
+                })
+                .await?;
+            }
+
+            // Aborted match with a huge Royal Flush — must be EXCLUDED from stats & top hands!
+            let m_aborted = laravel::model::create!(GameMatch {
+                room_id: room.id,
+                game: GameKind::PusoyDos,
+                status: MatchStatus::Aborted,
+                state: json!({}),
+                winner_player_id: None::<u64>,
+                ended_at: Some(today),
+            })
+            .await?;
+            laravel::model::create!(PusoyDosHand {
+                match_id: m_aborted.id,
+                player_id: carol.id,
+                category: "royal_flush",
+                rank_score: 699_999_999,
+                cards: hand_json(&["10D", "JD", "QD", "KD", "AD"]),
+            })
+            .await?;
+
+            // 6 valid hands across completed matches -> Top 5 must drop the lowest Straight!
+            let hands_data = [
+                (
+                    m_yesterday.id,
+                    bob.id,
+                    "royal_flush",
+                    600_000_003i64,
+                    &["10D", "JD", "QD", "KD", "AD"][..],
+                    yesterday,
+                ),
+                (
+                    m_today.id,
+                    alice.id,
+                    "straight_flush",
+                    500_000_100i64,
+                    &["5S", "6S", "7S", "8S", "9S"][..],
+                    today,
+                ),
+                (
+                    m_today.id,
+                    alice.id,
+                    "four_of_a_kind",
+                    400_000_010i64,
+                    &["AC", "AS", "AH", "AD", "3C"][..],
+                    today,
+                ),
+                (
+                    m_yesterday.id,
+                    carol.id,
+                    "full_house",
+                    300_000_009i64,
+                    &["KC", "KS", "KH", "4C", "4S"][..],
+                    yesterday,
+                ),
+                (
+                    m_today.id,
+                    bob.id,
+                    "flush",
+                    200_050_000i64,
+                    &["3H", "6H", "8H", "JH", "KH"][..],
+                    today,
+                ),
+                (
+                    m_yesterday.id,
+                    alice.id,
+                    "straight",
+                    100_000_010i64,
+                    &["3C", "4S", "5H", "6D", "7C"][..],
+                    yesterday,
+                ),
+            ];
+            for (match_id, player_id, category, rank_score, cards, ts) in hands_data {
+                laravel::model::create!(PusoyDosHand {
+                    match_id,
+                    player_id,
+                    category,
+                    rank_score,
+                    cards: hand_json(cards),
+                    created_at: ts,
+                })
+                .await?;
+            }
+
+            Ok::<_, laravel::Error>((alice, bob, carol))
+        })
+        .await?;
+
+    // All-Time Pusoy Dos tab: 2 matches, 6 hands, avg cards on loss = (6 + 10 + 4) / 3 = 6.7.
+    app.get("/stats?period=all&tab=pusoy_dos")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Stats/Index")
+        .equals("period", "all")
+        .equals("tab", "pusoy_dos")
+        .equals("pusoyDos.summary.totalMatches", 2)
+        .equals("pusoyDos.summary.totalFiveCardHands", 6)
+        .equals("pusoyDos.summary.avgCardsRemainingOnLoss", 6.7)
+        .has_count("pusoyDos.leaderboard", 3)
+        // Alice & Bob tied at 1 win / 2 played (50%); Bob has lower avg cards on loss (4.0 < 6.0)!
+        .first("pusoyDos.leaderboard", |row| {
+            row.equals("rank", 1)
+                .equals("playerId", bob.id)
+                .equals("wins", 1)
+                .equals("matchesPlayed", 2)
+                .equals("winRate", 50.0)
+                .equals("avgCardsRemainingOnLoss", 4.0)
+                .etc()
+        })
+        .scope("pusoyDos.leaderboard.1", |row| {
+            row.equals("rank", 2)
+                .equals("playerId", alice.id)
+                .equals("wins", 1)
+                .equals("matchesPlayed", 2)
+                .equals("winRate", 50.0)
+                .equals("avgCardsRemainingOnLoss", 6.0)
+                .etc()
+        })
+        .scope("pusoyDos.leaderboard.2", |row| {
+            row.equals("rank", 3)
+                .equals("playerId", carol.id)
+                .equals("wins", 0)
+                .equals("matchesPlayed", 1)
+                .equals("avgCardsRemainingOnLoss", 10.0)
+                .etc()
+        })
+        .has_count("pusoyDos.topBestHands", 5)
+        .first("pusoyDos.topBestHands", |hand| {
+            hand.equals("rank", 1)
+                .equals("category", "royal_flush")
+                .equals("categoryLabel", "Royal Flush")
+                .equals("rankScore", 600_000_003)
+                .equals("playerId", bob.id)
+                .has_count("cards", 5)
+                .etc()
+        })
+        .scope("pusoyDos.topBestHands.4", |hand| {
+            hand.equals("rank", 5)
+                .equals("category", "flush")
+                .equals("playerId", bob.id)
+                .has_count("cards", 5)
+                .etc()
+        });
+
+    // Today Pusoy Dos tab: only m_today (1 match, 3 hands, Alice wins, Bob loses with 4 cards).
+    app.get("/stats?period=today&tab=pusoy_dos")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("period", "today")
+        .equals("pusoyDos.summary.totalMatches", 1)
+        .equals("pusoyDos.summary.totalFiveCardHands", 3)
+        .equals("pusoyDos.summary.avgCardsRemainingOnLoss", 4.0)
+        .has_count("pusoyDos.topBestHands", 3)
+        .first("pusoyDos.topBestHands", |hand| {
+            hand.equals("category", "straight_flush")
+                .equals("playerId", alice.id)
+                .has_count("cards", 5)
+                .etc()
+        });
+
+    // Overall tab includes the 2 completed Pusoy Dos matches automatically.
+    app.get("/stats?period=all&tab=overall")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("overall.summary.totalMatches", 2)
+        .equals("overall.summary.pusoyDosMatches", 2)
+        .has_count("overall.recentMatches", 2);
+
+    // Player profile exposes Pusoy Dos personal highlights including best 5-card hand!
+    app.get(format!("/players/{}", alice.id))
+        .acting_as(&bob)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("pusoyDosHighlights.matchesPlayed", 2)
+        .equals("pusoyDosHighlights.wins", 1)
+        .equals("pusoyDosHighlights.winRate", 50.0)
+        .equals("pusoyDosHighlights.avgCardsRemainingOnLoss", 6.0)
+        .equals("pusoyDosHighlights.bestHand.category", "straight_flush")
+        .equals("pusoyDosHighlights.bestHand.categoryLabel", "Straight Flush")
+        .has_count("pusoyDosHighlights.bestHand.cards", 5);
+
+    // Advancing past UTC midnight clears Today Pusoy Dos stats.
+    app.travel(10.hours());
+    app.get("/stats?period=today&tab=pusoy_dos")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("pusoyDos.summary.totalMatches", 0)
+        .equals("pusoyDos.summary.totalFiveCardHands", 0)
+        .has_count("pusoyDos.topBestHands", 0);
 
     Ok(())
 }

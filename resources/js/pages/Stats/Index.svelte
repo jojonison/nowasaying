@@ -1,18 +1,25 @@
 <script lang="ts">
     import { Link, router } from '@inertiajs/svelte';
     import { Club, Crown, Layers, Medal, Sparkles, Trophy, Type } from '@lucide/svelte';
+    import { PlayingCard, cardKey } from '@/components/cards';
     import { Badge } from '@/components/ui/badge';
     import { Button } from '@/components/ui/button';
     import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
     import AppLayout from '@/layouts/AppLayout.svelte';
-    import type { OverallStatsView, StatsPeriod, StatsTab, WordyStatsView } from '@/types';
+    import type {
+        OverallStatsView,
+        PusoyDosStatsView,
+        StatsPeriod,
+        StatsTab,
+        WordyStatsView,
+    } from '@/types';
 
     interface Props {
         period: StatsPeriod;
         tab: StatsTab;
         overall: OverallStatsView | null;
         wordy: WordyStatsView | null;
-        pusoyDos: unknown;
+        pusoyDos: PusoyDosStatsView | null;
         tongits: unknown;
     }
 
@@ -438,20 +445,152 @@
                     </CardContent>
                 </Card>
             </section>
-        {:else if tab === 'pusoy_dos'}
-            <Card class="border-dashed py-12 text-center">
-                <CardContent class="flex flex-col items-center gap-3 px-6">
-                    <span class="bg-secondary text-secondary-foreground flex size-12 items-center justify-center rounded-full">
-                        <Club class="size-6" aria-hidden="true" />
-                    </span>
-                    <div class="flex flex-col gap-1">
-                        <h2 class="text-lg font-medium">Pusoy Dos stats coming soon</h2>
-                        <p class="text-muted-foreground text-sm">
-                            {pusoyDos ? 'Pusoy Dos data loaded.' : 'Detailed Pusoy Dos leaderboards and records will plug into this tab next.'}
+        {:else if tab === 'pusoy_dos' && pusoyDos}
+            <section class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <Card class="gap-1 py-4">
+                    <CardHeader class="px-4 pb-0">
+                        <CardDescription>Pusoy Dos Matches</CardDescription>
+                    </CardHeader>
+                    <CardContent class="px-4">
+                        <p class="text-2xl font-semibold tabular-nums">{pusoyDos.summary.totalMatches}</p>
+                    </CardContent>
+                </Card>
+                <Card class="gap-1 py-4">
+                    <CardHeader class="px-4 pb-0">
+                        <CardDescription>5-Card Hands Played</CardDescription>
+                    </CardHeader>
+                    <CardContent class="px-4">
+                        <p class="text-2xl font-semibold tabular-nums">{pusoyDos.summary.totalFiveCardHands}</p>
+                    </CardContent>
+                </Card>
+                <Card class="gap-1 py-4">
+                    <CardHeader class="px-4 pb-0">
+                        <CardDescription>Avg Cards Left on Loss</CardDescription>
+                    </CardHeader>
+                    <CardContent class="px-4">
+                        <p class="text-2xl font-semibold tabular-nums">
+                            {pusoyDos.summary.avgCardsRemainingOnLoss.toFixed(1)}
+                            <span class="text-muted-foreground text-sm font-normal">cards</span>
                         </p>
-                    </div>
-                </CardContent>
-            </Card>
+                    </CardContent>
+                </Card>
+            </section>
+
+            <section class="grid gap-6 lg:grid-cols-5">
+                <Card class="gap-4 py-5 lg:col-span-3">
+                    <CardHeader class="px-5">
+                        <CardTitle class="flex items-center gap-2 text-lg">
+                            <Club class="size-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                            Pusoy Dos Leaderboard
+                        </CardTitle>
+                        <CardDescription>
+                            Ranked by match wins, win rate, and fewest average cards remaining on losses.
+                        </CardDescription>
+                    </CardHeader>
+                    <CardContent class="px-5">
+                        {#if pusoyDos.leaderboard.length === 0}
+                            <p class="text-muted-foreground rounded-lg border border-dashed py-8 text-center text-sm">
+                                No completed Pusoy Dos matches recorded for this period yet.
+                            </p>
+                        {:else}
+                            <div class="overflow-x-auto">
+                                <table class="w-full text-sm">
+                                    <thead>
+                                        <tr class="text-muted-foreground border-b text-left text-xs uppercase">
+                                            <th class="pr-3 pb-2 font-medium">#</th>
+                                            <th class="pr-3 pb-2 font-medium">Player</th>
+                                            <th class="px-2 pb-2 text-right font-medium">Wins</th>
+                                            <th class="px-2 pb-2 text-right font-medium">Win Rate</th>
+                                            <th class="pb-2 pl-2 text-right font-medium">Avg Left (Loss)</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody class="divide-y">
+                                        {#each pusoyDos.leaderboard as row (row.playerId)}
+                                            <tr class="hover:bg-muted/50 transition-colors">
+                                                <td class="py-2.5 pr-3">
+                                                    <span
+                                                        class={`inline-flex size-7 items-center justify-center rounded-full border text-xs font-semibold tabular-nums ${rankBadgeClasses(row.rank)}`}
+                                                    >
+                                                        {row.rank}
+                                                    </span>
+                                                </td>
+                                                <td class="py-2.5 pr-3 font-medium">
+                                                    <Link
+                                                        href={`/players/${row.playerId}`}
+                                                        class="hover:text-primary underline-offset-4 hover:underline"
+                                                    >
+                                                        {row.username}
+                                                    </Link>
+                                                </td>
+                                                <td class="px-2 py-2.5 text-right font-semibold tabular-nums">
+                                                    {row.wins}
+                                                    <span class="text-muted-foreground text-xs font-normal">
+                                                        /{row.matchesPlayed}
+                                                    </span>
+                                                </td>
+                                                <td class="px-2 py-2.5 text-right tabular-nums">
+                                                    {row.winRate.toFixed(1)}%
+                                                </td>
+                                                <td class="py-2.5 pl-2 text-right tabular-nums">
+                                                    {row.avgCardsRemainingOnLoss.toFixed(1)}
+                                                </td>
+                                            </tr>
+                                        {/each}
+                                    </tbody>
+                                </table>
+                            </div>
+                        {/if}
+                    </CardContent>
+                </Card>
+
+                <Card class="gap-4 py-5 lg:col-span-2">
+                    <CardHeader class="px-5">
+                        <CardTitle class="flex items-center gap-2 text-lg">
+                            <Sparkles class="size-4 text-amber-500" aria-hidden="true" />
+                            Top 5 Best Hands Played
+                        </CardTitle>
+                        <CardDescription>Highest-ranking 5-card combos across completed matches.</CardDescription>
+                    </CardHeader>
+                    <CardContent class="px-5">
+                        {#if pusoyDos.topBestHands.length === 0}
+                            <p class="text-muted-foreground rounded-lg border border-dashed py-8 text-center text-sm">
+                                No 5-card hands recorded yet.
+                            </p>
+                        {:else}
+                            <ol class="flex flex-col gap-3">
+                                {#each pusoyDos.topBestHands as hand (hand.id)}
+                                    <li class="bg-muted/30 flex flex-col gap-2 rounded-lg border p-3">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <div class="flex min-w-0 items-center gap-2">
+                                                <span
+                                                    class={`inline-flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-semibold tabular-nums ${rankBadgeClasses(hand.rank)}`}
+                                                >
+                                                    {hand.rank}
+                                                </span>
+                                                <Badge variant="secondary">{hand.categoryLabel}</Badge>
+                                            </div>
+                                            <span class="text-muted-foreground truncate text-xs">
+                                                <Link
+                                                    href={`/players/${hand.playerId}`}
+                                                    class="text-foreground hover:text-primary font-medium underline-offset-4 hover:underline"
+                                                >
+                                                    {hand.username}
+                                                </Link>
+                                                · {formatShortDate(hand.achievedAt)}
+                                            </span>
+                                        </div>
+                                        <div class="flex flex-nowrap items-center gap-1 overflow-x-auto py-0.5">
+                                            {#each hand.cards as card (cardKey(card))}
+                                                <PlayingCard {card} size="sm" class="w-10 sm:w-11" />
+                                            {/each}
+                                        </div>
+                                    </li>
+                                {/each}
+                            </ol>
+                        {/if}
+                    </CardContent>
+                </Card>
+            </section>
         {:else if tab === 'tongits'}
             <Card class="border-dashed py-12 text-center">
                 <CardContent class="flex flex-col items-center gap-3 px-6">
