@@ -6,12 +6,18 @@ use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::events::MatchUpdated;
+use crate::games::cards::{DeckShuffler, standard_deck};
+use crate::games::pusoy_dos::{PusoyDosRules, deal_game};
 use crate::http::handlers::rooms;
 use crate::models::{
-    GameMatch, MatchStatus, Player, Room, RoomMembership, RoomMembershipRole, RoomPolicy, Seat, SeatStatus,
+    GameKind, GameMatch, MatchStatus, Player, Room, RoomMembership, RoomMembershipRole, RoomPolicy, Seat, SeatStatus,
 };
 
-pub async fn store(Params(raw_code): Params<String>, player: Authenticated<Player>) -> laravel::Result<Redirect> {
+pub async fn store(
+    Params(raw_code): Params<String>,
+    player: Authenticated<Player>,
+    shuffler: Inject<dyn DeckShuffler>,
+) -> laravel::Result<Redirect> {
     let Some(room) = Room::find_open_by_code(&raw_code).await? else {
         laravel::abort!(404, "Room not found or closed.");
     };
@@ -44,6 +50,15 @@ pub async fn store(Params(raw_code): Params<String>, player: Authenticated<Playe
     let room_id = room.id;
     let room_code = room.code.clone();
     let game = room.selected_game;
+    let pusoy_rules = PusoyDosRules::from(&room.settings.pusoy_dos);
+
+    let mut prepared_deck = if game == GameKind::PusoyDos {
+        let mut deck = standard_deck();
+        shuffler.shuffle(&mut deck);
+        Some(deck)
+    } else {
+        None
+    };
 
     db::transaction(async |_| {
         let now = laravel::now().timestamp();
@@ -68,7 +83,7 @@ pub async fn store(Params(raw_code): Params<String>, player: Authenticated<Playe
         })
         .await?;
 
-        let mut first_seat_id = None;
+        let mut seat_ids = Vec::new();
         for (idx, mut membership) in memberships.into_iter().enumerate() {
             if idx < max_players {
                 if membership.role != RoomMembershipRole::Seated {
@@ -86,9 +101,7 @@ pub async fn store(Params(raw_code): Params<String>, player: Authenticated<Playe
                     outcome: None::<String>,
                 })
                 .await?;
-                if first_seat_id.is_none() {
-                    first_seat_id = Some(seat.id);
-                }
+                seat_ids.push(seat.id);
             } else if membership.role != RoomMembershipRole::Spectator {
                 update!(membership {
                     role: RoomMembershipRole::Spectator
@@ -97,7 +110,17 @@ pub async fn store(Params(raw_code): Params<String>, player: Authenticated<Playe
             }
         }
 
-        if let Some(seat_id) = first_seat_id {
+        if let Some(deck) = prepared_deck.take() {
+            let dealt = deal_game(&seat_ids, deck, &pusoy_rules)
+                .map_err(|err| laravel::Error::msg(format!("Failed to deal Pusoy Dos: {err}")))?;
+            let state_json = serde_json::to_value(&dealt)
+                .map_err(|err| laravel::Error::msg(format!("Failed to serialize Pusoy Dos state: {err}")))?;
+            update!(game_match {
+                state: state_json,
+                current_seat_id: dealt.public.current_seat_id,
+            })
+            .await?;
+        } else if let Some(&seat_id) = seat_ids.first() {
             update!(game_match {
                 current_seat_id: Some(seat_id)
             })

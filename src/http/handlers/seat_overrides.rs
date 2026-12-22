@@ -4,19 +4,43 @@ use laravel::model::update;
 use laravel::prelude::*;
 
 use crate::events::MatchUpdated;
+use crate::games::pusoy_dos::{PusoyDosState, SeatSnapshot, apply_forfeit, apply_skip};
 use crate::http::handlers::{room_memberships, rooms};
-use crate::models::{GameMatch, MatchStatus, Player, Room, RoomPolicy, Seat, SeatStatus};
+use crate::models::{GameKind, GameMatch, MatchStatus, Player, Room, RoomPolicy, Seat, SeatStatus};
 
 pub async fn skip(
     Params((raw_code, seat_id)): Params<(String, u64)>,
     player: Authenticated<Player>,
 ) -> laravel::Result<Redirect> {
     let (room, mut game_match, seats, seat_idx) = load_active_seat(&raw_code, seat_id, &player).await?;
-    let next_seat_id = next_active_seat_id(&seats, seat_idx);
     let room_code = room.code.clone();
 
     db::transaction(async |_| {
-        if let Some(next_id) = next_seat_id {
+        let mut reason = "seat_skipped";
+        if game_match.game == GameKind::PusoyDos {
+            let state: PusoyDosState = serde_json::from_value(game_match.state.clone())
+                .map_err(|err| laravel::Error::msg(format!("Corrupt Pusoy Dos state: {err}")))?;
+            let snapshots: Vec<SeatSnapshot> = seats
+                .iter()
+                .map(|s| SeatSnapshot {
+                    id: s.id,
+                    player_id: s.player_id,
+                    status: s.status,
+                })
+                .collect();
+            let (next_state, trick_cleared) = apply_skip(state, &snapshots, seat_id);
+            let next_seat_id = next_state.public.current_seat_id;
+            let state_json = serde_json::to_value(&next_state)
+                .map_err(|err| laravel::Error::msg(format!("Failed to serialize Pusoy Dos state: {err}")))?;
+            update!(game_match {
+                state: state_json,
+                current_seat_id: next_seat_id,
+            })
+            .await?;
+            if trick_cleared {
+                reason = "trick_cleared";
+            }
+        } else if let Some(next_id) = next_active_seat_id(&seats, seat_idx) {
             update!(game_match {
                 current_seat_id: Some(next_id),
             })
@@ -27,7 +51,7 @@ pub async fn skip(
             code: room_code,
             match_id: game_match.id,
             status: "active".into(),
-            reason: "seat_skipped".into(),
+            reason: reason.into(),
         }
         .dispatch()
         .await?;
@@ -53,7 +77,7 @@ pub async fn forfeit(
     let (room, mut game_match, seats, seat_idx) = load_active_seat(&raw_code, seat_id, &player).await?;
     let target_player_id = seats[seat_idx].player_id;
     let was_current = game_match.current_seat_id == Some(seat_id);
-    let next_seat_id = if was_current {
+    let fallback_next_seat_id = if was_current {
         next_active_seat_id(&seats, seat_idx)
     } else {
         game_match.current_seat_id
@@ -68,21 +92,90 @@ pub async fn forfeit(
         })
         .await?;
 
-        if was_current {
-            update!(game_match {
-                current_seat_id: next_seat_id,
-            })
+        if game_match.game == GameKind::PusoyDos {
+            let state: PusoyDosState = serde_json::from_value(game_match.state.clone())
+                .map_err(|err| laravel::Error::msg(format!("Corrupt Pusoy Dos state: {err}")))?;
+            let snapshots: Vec<SeatSnapshot> = seats
+                .iter()
+                .map(|s| SeatSnapshot {
+                    id: s.id,
+                    player_id: s.player_id,
+                    status: if s.id == seat_id {
+                        SeatStatus::Forfeited
+                    } else {
+                        s.status
+                    },
+                })
+                .collect();
+            let outcome = apply_forfeit(state, &snapshots, seat_id);
+            let state_json = serde_json::to_value(&outcome.state)
+                .map_err(|err| laravel::Error::msg(format!("Failed to serialize Pusoy Dos state: {err}")))?;
+
+            if outcome.completed {
+                let now = laravel::now().timestamp();
+                for entry in &outcome.standings {
+                    let mut s = Seat::find_or_fail(entry.seat_id).await?;
+                    update!(s {
+                        placement: Some(entry.placement),
+                        outcome: Some(&entry.outcome),
+                    })
+                    .await?;
+                }
+                update!(game_match {
+                    status: MatchStatus::Completed,
+                    state: state_json,
+                    current_seat_id: None::<u64>,
+                    winner_player_id: outcome.winner_player_id,
+                    ended_at: Some(now),
+                })
+                .await?;
+
+                MatchUpdated {
+                    code: room_code,
+                    match_id: game_match.id,
+                    status: "completed".into(),
+                    reason: "completed".into(),
+                }
+                .dispatch()
+                .await?;
+            } else {
+                update!(game_match {
+                    state: state_json,
+                    current_seat_id: outcome.state.public.current_seat_id,
+                })
+                .await?;
+
+                MatchUpdated {
+                    code: room_code,
+                    match_id: game_match.id,
+                    status: "active".into(),
+                    reason: if outcome.trick_cleared {
+                        "trick_cleared"
+                    } else {
+                        "seat_forfeited"
+                    }
+                    .into(),
+                }
+                .dispatch()
+                .await?;
+            }
+        } else {
+            if was_current {
+                update!(game_match {
+                    current_seat_id: fallback_next_seat_id,
+                })
+                .await?;
+            }
+
+            MatchUpdated {
+                code: room_code,
+                match_id: game_match.id,
+                status: "active".into(),
+                reason: "seat_forfeited".into(),
+            }
+            .dispatch()
             .await?;
         }
-
-        MatchUpdated {
-            code: room_code,
-            match_id: game_match.id,
-            status: "active".into(),
-            reason: "seat_forfeited".into(),
-        }
-        .dispatch()
-        .await?;
 
         Ok::<_, laravel::Error>(())
     })
