@@ -1,10 +1,15 @@
 import '../css/app.css';
-import { createInertiaApp, router } from '@inertiajs/react';
+import { createInertiaApp, router } from '@inertiajs/svelte';
+import { echo } from '@inertiajs/svelte/echo';
+import { setupEcho } from '@/lib/echo';
+
+const echoReady = setupEcho();
 
 void createInertiaApp({
     serverHead: true,
+    ...(echoReady ? { live: echo() } : {}),
     progress: {
-        color: '#F53003',
+        color: '#2c5e44',
     },
 });
 

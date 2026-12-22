@@ -6,9 +6,95 @@
 @source not '../../storage';
 @source not '../../target';
 
-@theme {
+@theme inline {
     --font-sans:
         'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
         'Segoe UI Symbol', 'Noto Color Emoji';
     --font-serif: 'Instrument Serif', ui-serif, Georgia, serif;
+
+    --radius-sm: calc(var(--radius) - 4px);
+    --radius-md: calc(var(--radius) - 2px);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) + 4px);
+
+    --color-background: var(--background);
+    --color-foreground: var(--foreground);
+    --color-card: var(--card);
+    --color-card-foreground: var(--card-foreground);
+    --color-popover: var(--popover);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-primary: var(--primary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-secondary: var(--secondary);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-muted: var(--muted);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-accent: var(--accent);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-destructive: var(--destructive);
+    --color-destructive-foreground: var(--destructive-foreground);
+    --color-border: var(--border);
+    --color-input: var(--input);
+    --color-ring: var(--ring);
+    --color-felt: var(--felt);
+    --color-felt-foreground: var(--felt-foreground);
+}
+
+:root {
+    --radius: 0.625rem;
+    --background: oklch(0.985 0.006 85);
+    --foreground: oklch(0.2 0.018 50);
+    --card: oklch(1 0 0);
+    --card-foreground: oklch(0.2 0.018 50);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.2 0.018 50);
+    --primary: oklch(0.37 0.07 156);
+    --primary-foreground: oklch(0.985 0.006 85);
+    --secondary: oklch(0.945 0.012 85);
+    --secondary-foreground: oklch(0.26 0.02 50);
+    --muted: oklch(0.945 0.012 85);
+    --muted-foreground: oklch(0.49 0.018 55);
+    --accent: oklch(0.92 0.032 75);
+    --accent-foreground: oklch(0.26 0.035 45);
+    --destructive: oklch(0.55 0.21 25);
+    --destructive-foreground: oklch(0.985 0.006 85);
+    --border: oklch(0.89 0.014 80);
+    --input: oklch(0.89 0.014 80);
+    --ring: oklch(0.37 0.07 156);
+    --felt: oklch(0.34 0.068 156);
+    --felt-foreground: oklch(0.97 0.012 90);
+}
+
+.dark {
+    --background: oklch(0.16 0.014 155);
+    --foreground: oklch(0.95 0.008 85);
+    --card: oklch(0.2 0.016 155);
+    --card-foreground: oklch(0.95 0.008 85);
+    --popover: oklch(0.2 0.016 155);
+    --popover-foreground: oklch(0.95 0.008 85);
+    --primary: oklch(0.72 0.12 75);
+    --primary-foreground: oklch(0.18 0.02 50);
+    --secondary: oklch(0.26 0.02 155);
+    --secondary-foreground: oklch(0.95 0.008 85);
+    --muted: oklch(0.25 0.016 155);
+    --muted-foreground: oklch(0.71 0.016 85);
+    --accent: oklch(0.28 0.024 155);
+    --accent-foreground: oklch(0.95 0.008 85);
+    --destructive: oklch(0.62 0.21 25);
+    --destructive-foreground: oklch(0.98 0 0);
+    --border: oklch(0.3 0.02 155);
+    --input: oklch(0.3 0.02 155);
+    --ring: oklch(0.72 0.12 75);
+    --felt: oklch(0.28 0.06 156);
+    --felt-foreground: oklch(0.97 0.012 90);
+}
+
+@layer base {
+    * {
+        @apply border-border;
+    }
+
+    body {
+        @apply bg-background text-foreground;
+    }
 }
