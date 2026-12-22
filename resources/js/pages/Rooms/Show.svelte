@@ -17,6 +17,8 @@
         UserMinus,
         Users,
     } from '@lucide/svelte';
+    import { formatCard } from '@/components/cards';
+    import PusoyDosBoard from '@/components/games/PusoyDosBoard.svelte';
     import RoomChat from '@/components/room/RoomChat.svelte';
     import { Badge } from '@/components/ui/badge';
     import { Button, buttonVariants } from '@/components/ui/button';
@@ -25,9 +27,12 @@
     import { Label } from '@/components/ui/label';
     import { Separator } from '@/components/ui/separator';
     import AppLayout from '@/layouts/AppLayout.svelte';
+    import type { PlayingCardData } from '@/components/cards';
     import type {
         AuthProps,
+        CompletedPusoyDosView,
         GameKind,
+        PusoyDosPublicState,
         RoomMembershipRole,
         RoomMessageSummary,
         RoomSettings,
@@ -48,10 +53,23 @@
         myRole: RoomMembershipRole;
         mySeatId: number | null;
         messages: RoomMessageSummary[];
+        pusoyDosState?: PusoyDosPublicState | null;
+        myPusoyDosHand?: PlayingCardData[] | null;
+        lastCompletedPusoyDos?: CompletedPusoyDosView | null;
     }
 
-    let { room, qrSvg, roomUrl, isHost, myRole, mySeatId, messages: initialMessages }: Props =
-        $props();
+    let {
+        room,
+        qrSvg,
+        roomUrl,
+        isHost,
+        myRole,
+        mySeatId,
+        messages: initialMessages,
+        pusoyDosState = null,
+        myPusoyDosHand = null,
+        lastCompletedPusoyDos = null,
+    }: Props = $props();
 
     let copied = $state<'code' | 'url' | null>(null);
     let onlineIds = $state<number[]>([]);
@@ -119,7 +137,17 @@
 
         const channel = echo().join(channelName);
         const reloadRoom = () => {
-            router.reload({ only: ['room', 'isHost', 'myRole', 'mySeatId'] });
+            router.reload({
+                only: [
+                    'room',
+                    'isHost',
+                    'myRole',
+                    'mySeatId',
+                    'pusoyDosState',
+                    'myPusoyDosHand',
+                    'lastCompletedPusoyDos',
+                ],
+            });
         };
 
         channel
@@ -325,15 +353,27 @@
                             {/if}
                         </CardHeader>
                         <CardContent class="flex flex-col gap-4">
-                            <div class="bg-felt/10 border-felt/20 rounded-xl border border-dashed p-5 text-center">
-                                <p class="text-sm font-medium">
-                                    Active {activeMatch.gameLabel} table ready
-                                </p>
-                                <p class="text-muted-foreground mt-1 text-xs">
-                                    Game engine mount slot · Match #{activeMatch.id} ·
-                                    {mySeatId ? `Your Seat #${mySeatId}` : 'Spectator view'}
-                                </p>
-                            </div>
+                            {#if activeMatch.game === 'pusoy_dos' && pusoyDosState}
+                                <PusoyDosBoard
+                                    roomCode={room.code}
+                                    {activeMatch}
+                                    gameState={pusoyDosState}
+                                    myHand={myPusoyDosHand}
+                                    {mySeatId}
+                                    {myRole}
+                                    {onlineIds}
+                                />
+                            {:else}
+                                <div class="bg-felt/10 border-felt/20 rounded-xl border border-dashed p-5 text-center">
+                                    <p class="text-sm font-medium">
+                                        Active {activeMatch.gameLabel} table ready
+                                    </p>
+                                    <p class="text-muted-foreground mt-1 text-xs">
+                                        Game engine mount slot · Match #{activeMatch.id} ·
+                                        {mySeatId ? `Your Seat #${mySeatId}` : 'Spectator view'}
+                                    </p>
+                                </div>
+                            {/if}
 
                             <div class="flex flex-col gap-2">
                                 <h3 class="text-sm font-medium">Seats</h3>
@@ -400,6 +440,45 @@
                         </CardContent>
                     </Card>
                 {:else}
+                    {#if lastCompletedPusoyDos}
+                        <Card class="border-amber-500/40 bg-amber-500/5">
+                            <CardHeader class="gap-1">
+                                <CardTitle class="flex items-center gap-2 font-serif text-xl">
+                                    <Crown class="size-5 text-amber-500" aria-hidden="true" />
+                                    Last Pusoy Dos Match Standings
+                                </CardTitle>
+                                <CardDescription>Match #{lastCompletedPusoyDos.matchId} completed</CardDescription>
+                            </CardHeader>
+                            <CardContent>
+                                <ol class="flex flex-col gap-1.5 text-sm">
+                                    {#each lastCompletedPusoyDos.standings as entry (entry.seatId)}
+                                        <li class="flex items-center justify-between gap-2 rounded-lg border bg-background/80 px-3 py-2">
+                                            <div class="flex items-center gap-2">
+                                                <span class="font-mono text-xs font-semibold">#{entry.placement}</span>
+                                                <span class="font-medium">{entry.username}</span>
+                                                {#if entry.outcome === 'win'}
+                                                    <Badge class="h-5 bg-amber-500 px-1.5 text-[10px] text-zinc-950 hover:bg-amber-500">
+                                                        Winner
+                                                    </Badge>
+                                                {:else if entry.outcome === 'forfeited'}
+                                                    <Badge variant="destructive" class="h-5 px-1.5 text-[10px]">
+                                                        Forfeited
+                                                    </Badge>
+                                                {/if}
+                                            </div>
+                                            <span class="text-muted-foreground text-xs">
+                                                {entry.cardsRemaining} card{entry.cardsRemaining === 1 ? '' : 's'} left
+                                                {#if entry.highestCard}
+                                                    · high {formatCard(entry.highestCard)}
+                                                {/if}
+                                            </span>
+                                        </li>
+                                    {/each}
+                                </ol>
+                            </CardContent>
+                        </Card>
+                    {/if}
+
                     <Card>
                         <CardHeader>
                             <div class="flex items-center justify-between gap-2">

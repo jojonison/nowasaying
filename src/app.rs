@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
+use crate::games::cards::{DeckShuffler, RandomDeckShuffler};
 use crate::http::middleware::{HandleInertiaRequests, example_middleware};
 use crate::models::Player;
 use crate::routes;
@@ -11,6 +14,9 @@ pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
+        .with_services(|app| {
+            app.instance_as(Arc::new(RandomDeckShuffler) as Arc<dyn DeckShuffler>);
+        })
         .with_auth(|auth, _| {
             auth.session::<model::Users<Player>>();
         })

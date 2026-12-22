@@ -1,3 +1,5 @@
+import type { PlayingCardData } from '@/components/cards/types';
+
 export interface AuthPlayer {
     id: number;
     username: string;
@@ -101,4 +103,66 @@ export interface RoomView {
     activeMatch: ActiveMatchView | null;
     minPlayers: number;
     maxPlayers: number;
+}
+
+export type PusoyDosSeatAction = 'played' | 'passed' | 'skipped' | 'forfeited';
+
+export interface PusoyDosTrick {
+    lead_seat_id: number;
+    last_seat_id: number;
+    last_combo_label: string;
+    last_category: string;
+    last_cards: PlayingCardData[];
+    play_count: number;
+    consecutive_passes: number;
+    passed_seat_ids: number[];
+}
+
+export interface PusoyDosActionEvent {
+    seat_id: number;
+    action: string;
+    label: string;
+    cards: PlayingCardData[];
+}
+
+export interface PusoyDosStandingEntry {
+    seat_id: number;
+    player_id: number;
+    placement: number;
+    outcome: string;
+    cards_remaining: number;
+    highest_card: PlayingCardData | null;
+}
+
+export interface PusoyDosPublicState {
+    phase: string;
+    rules: PusoyDosSettings;
+    excluded_cards: PlayingCardData[];
+    opening_card: PlayingCardData;
+    must_include_card: PlayingCardData | null;
+    current_seat_id: number | null;
+    control_seat_id: number | null;
+    trick: PusoyDosTrick | null;
+    seat_card_counts: Record<string, number>;
+    seat_last_actions: Record<string, PusoyDosSeatAction>;
+    finished_seat_ids: number[];
+    events: PusoyDosActionEvent[];
+    standings: PusoyDosStandingEntry[];
+}
+
+export interface CompletedStandingView {
+    seatId: number;
+    playerId: number;
+    username: string;
+    placement: number;
+    outcome: string;
+    cardsRemaining: number;
+    highestCard: PlayingCardData | null;
+}
+
+export interface CompletedPusoyDosView {
+    matchId: number;
+    winnerPlayerId: number | null;
+    standings: CompletedStandingView[];
+    endedAt: string | null;
 }
