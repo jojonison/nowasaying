@@ -11,6 +11,7 @@
         PlayerGameBreakdown,
         PlayerOverallRecord,
         PlayerPusoyDosHighlights,
+        PlayerTongitsHighlights,
         PlayerWordyHighlights,
         RecentMatchView,
         StatsPeriod,
@@ -23,7 +24,7 @@
         gameBreakdown: PlayerGameBreakdown[];
         wordyHighlights: PlayerWordyHighlights;
         pusoyDosHighlights: PlayerPusoyDosHighlights;
-        tongitsHighlights: unknown;
+        tongitsHighlights: PlayerTongitsHighlights;
         recentMatches: RecentMatchView[];
     }
 
@@ -263,11 +264,72 @@
                         </div>
                     </div>
 
-                    {#if tongitsHighlights}
-                        <div class="text-muted-foreground rounded-lg border border-dashed p-3 text-xs">
-                            Tongits highlights ready.
+                    <div class="border-t pt-3">
+                        <p class="mb-2 flex items-center gap-1.5 text-xs font-semibold tracking-wide uppercase">
+                            <Layers class="size-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                            Tongits
+                        </p>
+                        <div class="flex flex-col gap-2">
+                            <div class="bg-muted/30 flex items-center justify-between rounded-lg border p-3 text-sm">
+                                <span class="text-muted-foreground">Record</span>
+                                <span class="font-semibold tabular-nums">
+                                    {tongitsHighlights.wins}W / {tongitsHighlights.matchesPlayed}M
+                                    <span class="text-muted-foreground ml-1 text-xs font-normal">
+                                        ({tongitsHighlights.winRate.toFixed(1)}%)
+                                    </span>
+                                </span>
+                            </div>
+                            <div class="bg-muted/30 flex items-center justify-between rounded-lg border p-3 text-sm">
+                                <span class="text-muted-foreground">Tongits / Fight Wins</span>
+                                <span class="font-semibold tabular-nums">
+                                    {tongitsHighlights.tongitsWins} / {tongitsHighlights.fightWins}
+                                </span>
+                            </div>
+                            <div class="bg-muted/30 flex items-center justify-between rounded-lg border p-3 text-sm">
+                                <span class="text-muted-foreground">Times Burned</span>
+                                <span class="font-semibold tabular-nums">{tongitsHighlights.timesBurned}</span>
+                            </div>
+                            <div class="bg-muted/30 flex items-center justify-between rounded-lg border p-3 text-sm">
+                                <span class="text-muted-foreground">Longest Win Streak</span>
+                                <span class="font-semibold tabular-nums">{tongitsHighlights.longestWinStreak}</span>
+                            </div>
+                            <div class="bg-muted/30 flex items-center justify-between rounded-lg border p-3 text-sm">
+                                <span class="text-muted-foreground">Fastest Tongits</span>
+                                {#if tongitsHighlights.fastestTongitsTurns !== null}
+                                    <span class="font-semibold tabular-nums">
+                                        {tongitsHighlights.fastestTongitsTurns}
+                                        {tongitsHighlights.fastestTongitsTurns === 1 ? 'turn' : 'turns'}
+                                    </span>
+                                {:else}
+                                    <span class="text-muted-foreground">—</span>
+                                {/if}
+                            </div>
+                            <div class="bg-muted/30 flex flex-col gap-2 rounded-lg border p-3 text-sm">
+                                <div class="flex items-center justify-between gap-2">
+                                    <span class="text-muted-foreground">Best Meld</span>
+                                    {#if tongitsHighlights.bestMeld}
+                                        <Badge variant="secondary">
+                                            {tongitsHighlights.bestMeld.kind === 'set'
+                                                ? '4-of-a-Kind'
+                                                : `${tongitsHighlights.bestMeld.size}-Card Run`}
+                                        </Badge>
+                                    {:else}
+                                        <span class="text-muted-foreground">—</span>
+                                    {/if}
+                                </div>
+                                {#if tongitsHighlights.bestMeld}
+                                    <div class="flex flex-nowrap items-center gap-1 overflow-x-auto py-0.5">
+                                        {#each tongitsHighlights.bestMeld.cards as card (cardKey(card))}
+                                            <PlayingCard {card} size="sm" class="w-10 sm:w-11" />
+                                        {/each}
+                                    </div>
+                                    <span class="text-muted-foreground text-xs">
+                                        Played {formatShortDateTime(tongitsHighlights.bestMeld.achievedAt)}
+                                    </span>
+                                {/if}
+                            </div>
                         </div>
-                    {/if}
+                    </div>
                 </CardContent>
             </Card>
 

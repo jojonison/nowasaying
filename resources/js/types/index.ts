@@ -506,3 +506,65 @@ export interface PlayerPusoyDosHighlights {
     avgCardsRemainingOnLoss: number;
     bestHand: PusoyDosBestHandRow | null;
 }
+
+export interface TongitsSummary {
+    totalMatches: number;
+    totalTongitsWins: number;
+    totalFightWins: number;
+    totalBurns: number;
+    fastestTongitsTurns: number | null;
+}
+
+export interface TongitsLeaderboardRow {
+    rank: number;
+    playerId: number;
+    username: string;
+    matchesPlayed: number;
+    matchWins: number;
+    winRate: number;
+    tongitsWins: number;
+    fightWins: number;
+    stockOutWins: number;
+    timesBurned: number;
+    longestWinStreak: number;
+}
+
+export interface TongitsFastestWinRow {
+    rank: number;
+    matchId: number;
+    turnCount: number;
+    playerId: number;
+    username: string;
+    achievedAt: string;
+}
+
+export interface TongitsBestMeldRow {
+    id: number;
+    rank: number;
+    kind: TongitsMeldKind;
+    size: number;
+    cards: PlayingCardData[];
+    playerId: number;
+    username: string;
+    achievedAt: string;
+}
+
+export interface TongitsStatsView {
+    summary: TongitsSummary;
+    leaderboard: TongitsLeaderboardRow[];
+    fastestTongits: TongitsFastestWinRow[];
+    bestSets: TongitsBestMeldRow[];
+    longestRuns: TongitsBestMeldRow[];
+}
+
+export interface PlayerTongitsHighlights {
+    matchesPlayed: number;
+    wins: number;
+    winRate: number;
+    tongitsWins: number;
+    fightWins: number;
+    timesBurned: number;
+    longestWinStreak: number;
+    fastestTongitsTurns: number | null;
+    bestMeld: TongitsBestMeldRow | null;
+}
