@@ -19,6 +19,7 @@
     } from '@lucide/svelte';
     import { formatCard } from '@/components/cards';
     import PusoyDosBoard from '@/components/games/PusoyDosBoard.svelte';
+    import TongitsBoard from '@/components/games/TongitsBoard.svelte';
     import RoomChat from '@/components/room/RoomChat.svelte';
     import { Badge } from '@/components/ui/badge';
     import { Button, buttonVariants } from '@/components/ui/button';
@@ -32,6 +33,7 @@
     import type {
         AuthProps,
         CompletedPusoyDosView,
+        CompletedTongitsView,
         CompletedWordyMatchView,
         GameKind,
         PusoyDosPublicState,
@@ -39,6 +41,7 @@
         RoomMessageSummary,
         RoomSettings,
         RoomView,
+        TongitsPublicState,
         WordyMySubmission,
         WordyPublicState,
     } from '@/types';
@@ -60,6 +63,9 @@
         pusoyDosState?: PusoyDosPublicState | null;
         myPusoyDosHand?: PlayingCardData[] | null;
         lastCompletedPusoyDos?: CompletedPusoyDosView | null;
+        tongitsState?: TongitsPublicState | null;
+        myTongitsHand?: PlayingCardData[] | null;
+        lastCompletedTongits?: CompletedTongitsView | null;
         wordyState?: WordyPublicState | null;
         myWordySubmission?: WordyMySubmission | null;
         completedWordyMatch?: CompletedWordyMatchView | null;
@@ -76,6 +82,9 @@
         pusoyDosState = null,
         myPusoyDosHand = null,
         lastCompletedPusoyDos = null,
+        tongitsState = null,
+        myTongitsHand = null,
+        lastCompletedTongits = null,
         wordyState = null,
         myWordySubmission = null,
         completedWordyMatch = null,
@@ -159,6 +168,9 @@
                     'pusoyDosState',
                     'myPusoyDosHand',
                     'lastCompletedPusoyDos',
+                    'tongitsState',
+                    'myTongitsHand',
+                    'lastCompletedTongits',
                     'wordyState',
                     'myWordySubmission',
                     'completedWordyMatch',
@@ -380,6 +392,16 @@
                                     {myRole}
                                     {onlineIds}
                                 />
+                            {:else if activeMatch.game === 'tongits' && tongitsState}
+                                <TongitsBoard
+                                    roomCode={room.code}
+                                    {activeMatch}
+                                    gameState={tongitsState}
+                                    myHand={myTongitsHand}
+                                    {mySeatId}
+                                    {myRole}
+                                    {onlineIds}
+                                />
                             {:else if activeMatch.game === 'wordy' && wordyState}
                                 <WordyBoard
                                     roomCode={room.code}
@@ -468,6 +490,52 @@
                         </CardContent>
                     </Card>
                 {:else}
+                    {#if lastCompletedTongits}
+                        <Card class="border-amber-500/40 bg-amber-500/5">
+                            <CardHeader class="gap-1">
+                                <CardTitle class="flex items-center gap-2 font-serif text-xl">
+                                    <Crown class="size-5 text-amber-500" aria-hidden="true" />
+                                    {lastCompletedTongits.winMethod === 'tongits'
+                                        ? `Tongits! ${lastCompletedTongits.winnerUsername ?? 'Winner'} won`
+                                        : `Tongits Match #${lastCompletedTongits.matchId} completed`}
+                                </CardTitle>
+                                <CardDescription>
+                                    {lastCompletedTongits.turnCount} turn{lastCompletedTongits.turnCount === 1 ? '' : 's'}
+                                    · {lastCompletedTongits.winnerUsername ?? 'Winner'} deals next Match
+                                </CardDescription>
+                            </CardHeader>
+                            <CardContent>
+                                <ol class="flex flex-col gap-1.5 text-sm">
+                                    {#each lastCompletedTongits.standings as entry (entry.seatId)}
+                                        <li class="flex items-center justify-between gap-2 rounded-lg border bg-background/80 px-3 py-2">
+                                            <div class="flex items-center gap-2">
+                                                <span class="font-mono text-xs font-semibold">#{entry.placement}</span>
+                                                <span class="font-medium">{entry.username}</span>
+                                                {#if entry.playerId === lastCompletedTongits.winnerPlayerId}
+                                                    <Badge class="h-5 bg-amber-500 px-1.5 text-[10px] text-zinc-950 hover:bg-amber-500">
+                                                        Next Dealer
+                                                    </Badge>
+                                                {/if}
+                                                {#if entry.outcome === 'tongits_win'}
+                                                    <Badge variant="default" class="h-5 px-1.5 text-[10px]">
+                                                        Tongits
+                                                    </Badge>
+                                                {:else if entry.outcome === 'forfeited'}
+                                                    <Badge variant="destructive" class="h-5 px-1.5 text-[10px]">
+                                                        Forfeited
+                                                    </Badge>
+                                                {/if}
+                                            </div>
+                                            <span class="text-muted-foreground text-xs">
+                                                {entry.handCount} card{entry.handCount === 1 ? '' : 's'} · {entry.deadwood} deadwood
+                                            </span>
+                                        </li>
+                                    {/each}
+                                </ol>
+                            </CardContent>
+                        </Card>
+                    {/if}
+
                     {#if lastCompletedPusoyDos}
                         <Card class="border-amber-500/40 bg-amber-500/5">
                             <CardHeader class="gap-1">

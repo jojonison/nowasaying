@@ -5,6 +5,9 @@ use laravel::prelude::*;
 
 use crate::events::MatchUpdated;
 use crate::games::pusoy_dos::{PusoyDosState, SeatSnapshot, apply_forfeit, apply_skip};
+use crate::games::tongits::{
+    TongitsPhase, TongitsState, apply_forfeit as apply_tongits_forfeit, apply_skip as apply_tongits_skip,
+};
 use crate::games::wordy::{RackGenerator, Wordlist};
 use crate::http::handlers::{room_memberships, rooms, wordy};
 use crate::models::{GameKind, GameMatch, MatchStatus, Player, Room, RoomPolicy, Seat, SeatStatus};
@@ -41,6 +44,18 @@ pub async fn skip(
             if trick_cleared {
                 reason = "trick_cleared";
             }
+        } else if game_match.game == GameKind::Tongits {
+            let state: TongitsState = serde_json::from_value(game_match.state.clone())
+                .map_err(|err| laravel::Error::msg(format!("Corrupt Tongits state: {err}")))?;
+            let next_state = apply_tongits_skip(state, seat_id);
+            let next_seat_id = next_state.public.current_seat_id;
+            let state_json = serde_json::to_value(&next_state)
+                .map_err(|err| laravel::Error::msg(format!("Failed to serialize Tongits state: {err}")))?;
+            update!(game_match {
+                state: state_json,
+                current_seat_id: next_seat_id,
+            })
+            .await?;
         } else if let Some(next_id) = next_active_seat_id(&seats, seat_idx) {
             update!(game_match {
                 current_seat_id: Some(next_id),
@@ -191,6 +206,56 @@ pub async fn forfeit(
             }
             .dispatch()
             .await?;
+        } else if game_match.game == GameKind::Tongits {
+            let state: TongitsState = serde_json::from_value(game_match.state.clone())
+                .map_err(|err| laravel::Error::msg(format!("Corrupt Tongits state: {err}")))?;
+            let next_state = apply_tongits_forfeit(state, seat_id);
+            let state_json = serde_json::to_value(&next_state)
+                .map_err(|err| laravel::Error::msg(format!("Failed to serialize Tongits state: {err}")))?;
+
+            if next_state.public.phase == TongitsPhase::Completed {
+                let now = laravel::now().timestamp();
+                for entry in &next_state.public.standings {
+                    let mut s = Seat::find_or_fail(entry.seat_id).await?;
+                    update!(s {
+                        placement: Some(entry.placement),
+                        outcome: Some(&entry.outcome),
+                    })
+                    .await?;
+                }
+                update!(game_match {
+                    status: MatchStatus::Completed,
+                    state: state_json,
+                    current_seat_id: None::<u64>,
+                    winner_player_id: next_state.public.winner_player_id,
+                    ended_at: Some(now),
+                })
+                .await?;
+
+                MatchUpdated {
+                    code: room_code,
+                    match_id: game_match.id,
+                    status: "completed".into(),
+                    reason: "completed".into(),
+                }
+                .dispatch()
+                .await?;
+            } else {
+                update!(game_match {
+                    state: state_json,
+                    current_seat_id: next_state.public.current_seat_id,
+                })
+                .await?;
+
+                MatchUpdated {
+                    code: room_code,
+                    match_id: game_match.id,
+                    status: "active".into(),
+                    reason: "seat_forfeited".into(),
+                }
+                .dispatch()
+                .await?;
+            }
         } else {
             if was_current {
                 update!(game_match {

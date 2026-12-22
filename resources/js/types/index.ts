@@ -229,3 +229,86 @@ export interface CompletedWordyMatchView {
     state: WordyPublicState;
     seats: SeatView[];
 }
+
+export type TongitsMeldKind = 'set' | 'run';
+export type TongitsPhase = 'playing' | 'completed';
+export type TongitsTurnPhase = 'draw' | 'play';
+
+export interface TongitsExposedMeld {
+    id: string;
+    owner_seat_id: number;
+    kind: TongitsMeldKind;
+    cards: PlayingCardData[];
+}
+
+export interface TongitsSeatPublic {
+    seat_id: number;
+    player_id: number;
+    status: SeatStatus;
+    hand_count: number;
+    fight_blocked: boolean;
+    turns_taken: number;
+    exposed_meld_count: number;
+    is_dealer: boolean;
+    is_burned: boolean;
+}
+
+export interface TongitsActionRecord {
+    seat_id: number;
+    action: string;
+    label: string;
+    cards: PlayingCardData[];
+}
+
+export interface TongitsStandingEntry {
+    seat_id: number;
+    player_id: number;
+    placement: number;
+    outcome: string;
+    hand_count: number;
+    deadwood: number;
+    is_burned: boolean;
+}
+
+export interface TongitsPublicState {
+    phase: TongitsPhase;
+    dealer_seat_id: number;
+    current_seat_id: number | null;
+    turn_phase: TongitsTurnPhase;
+    stock_count: number;
+    discard_pile_top: PlayingCardData | null;
+    discard_pile_count: number;
+    discard_history: PlayingCardData[];
+    exposed_melds: TongitsExposedMeld[];
+    seats: TongitsSeatPublic[];
+    last_stock_drawer_seat_id: number | null;
+    last_action: TongitsActionRecord | null;
+    events: TongitsActionRecord[];
+    winner_seat_id: number | null;
+    winner_player_id: number | null;
+    win_method: string | null;
+    turn_count: number;
+    jackpot_mode: boolean;
+    standings: TongitsStandingEntry[];
+}
+
+export interface CompletedTongitsStandingView {
+    seatId: number;
+    playerId: number;
+    username: string;
+    placement: number;
+    outcome: string;
+    handCount: number;
+    deadwood: number;
+    isBurned: boolean;
+}
+
+export interface CompletedTongitsView {
+    matchId: number;
+    winnerPlayerId: number | null;
+    winnerUsername: string | null;
+    winMethod: string | null;
+    turnCount: number;
+    standings: CompletedTongitsStandingView[];
+    endedAt: string | null;
+}
