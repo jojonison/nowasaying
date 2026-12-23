@@ -1,12 +1,56 @@
 import type { PlayingCardData } from '@/components/cards/types';
 
+export type PlayerRole = 'player' | 'admin';
+
 export interface AuthPlayer {
     id: number;
     username: string;
+    role: PlayerRole;
+    isBanned: boolean;
 }
 
 export interface AuthProps {
     player: AuthPlayer | null;
+}
+
+export type AdminRoleFilter = 'all' | 'player' | 'admin';
+export type AdminStatusFilter = 'all' | 'active' | 'banned';
+
+export interface AdminPlayerFilters {
+    search: string | null;
+    role: AdminRoleFilter;
+    status: AdminStatusFilter;
+    page: number;
+}
+
+export interface AdminPlayersSummary {
+    totalCount: number;
+    adminCount: number;
+    bannedCount: number;
+}
+
+export interface AdminPlayerRow {
+    id: number;
+    username: string;
+    role: PlayerRole;
+    roleLabel: string;
+    isBanned: boolean;
+    bannedAt: string | null;
+    banReason: string | null;
+    createdAt: string;
+    isSelf: boolean;
+    canBan: boolean;
+    canDemote: boolean;
+}
+
+export interface Paginated<T> {
+    data: T[];
+    current_page: number;
+    last_page: number;
+    per_page: number;
+    total: number;
+    prev_page_url: string | null;
+    next_page_url: string | null;
 }
 
 export type GameKind = 'wordy' | 'pusoy_dos' | 'tongits';

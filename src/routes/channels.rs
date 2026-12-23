@@ -13,13 +13,16 @@ pub fn routes(channel: &mut Channels) {
 }
 
 async fn player_channel(Params(player_id): Params<u64>, player: Authenticated<Player>) -> bool {
-    player.id == player_id
+    !player.is_banned() && player.id == player_id
 }
 
 async fn room_presence(
     Params(raw_code): Params<String>,
     player: Authenticated<Player>,
 ) -> laravel::Result<Option<Member>> {
+    if player.is_banned() {
+        return Ok(None);
+    }
     let Some(room) = Room::find_open_by_code(&raw_code).await? else {
         return Ok(None);
     };
@@ -38,6 +41,9 @@ async fn room_presence(
 }
 
 async fn room_private(Params(raw_code): Params<String>, player: Authenticated<Player>) -> laravel::Result<bool> {
+    if player.is_banned() {
+        return Ok(false);
+    }
     let Some(room) = Room::find_open_by_code(&raw_code).await? else {
         return Ok(false);
     };
@@ -48,7 +54,7 @@ async fn room_player_private(
     Params((raw_code, target_player_id)): Params<(String, u64)>,
     player: Authenticated<Player>,
 ) -> laravel::Result<bool> {
-    if player.id != target_player_id {
+    if player.is_banned() || player.id != target_player_id {
         return Ok(false);
     }
     let Some(room) = Room::find_open_by_code(&raw_code).await? else {

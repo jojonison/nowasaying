@@ -3,6 +3,7 @@ use laravel::hash::Password;
 use laravel::inertia::{self, Inertia, Page, props};
 use laravel::prelude::*;
 use laravel::rate_limit::Limit;
+use laravel::validation::invalid;
 
 use crate::http::handlers::welcome;
 use crate::models::Player;
@@ -25,10 +26,17 @@ pub async fn create() -> Page {
 }
 
 pub async fn store(auth: Auth<Player>, Valid(form): Valid<StoreSession>) -> laravel::Result<Redirect> {
-    auth.attempt(&form.username, &form.password)
+    let player = auth
+        .attempt(&form.username, &form.password)
         .remember(form.remember)
         .throttle(Limit::per_minute(5))
         .await?;
+
+    if player.is_banned() {
+        let notice = player.ban_notice();
+        auth.logout().await?;
+        invalid!(username => notice);
+    }
 
     Ok(Redirect::intended(welcome::show, ()))
 }

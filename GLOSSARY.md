@@ -16,7 +16,15 @@ _Avoid_: Lobby, table, session, channel
 
 **Host**:
 The **Player** in a **Room** who selects the next **Game**, configures its rules, and manages **Seats** during an active **Match**.
-_Avoid_: Owner, admin, leader, creator
+_Avoid_: Owner, leader, creator
+
+**Admin**:
+A **Player** with platform-wide privileges to manage **Player** profiles, roles, and **Bans**, distinct from a **Room**'s **Host**.
+_Avoid_: Moderator, superuser, operator, owner
+
+**Ban**:
+A reversible suspension placed by an **Admin** on a **Player**, locking them out of the platform and open **Rooms** while preserving their **Match** history and stats.
+_Avoid_: Delete, kick, block, deactivate
 
 **Game**:
 One of the playable titles offered by the platform (Wordy, Pusoy Dos, or Tongits).

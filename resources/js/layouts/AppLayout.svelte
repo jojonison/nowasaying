@@ -1,6 +1,6 @@
 <script lang="ts">
     import { Link, page } from '@inertiajs/svelte';
-    import { LogOut, Spade, Trophy, User, Volume2, VolumeX, Wifi } from '@lucide/svelte';
+    import { LogOut, Shield, Spade, Trophy, User, Volume2, VolumeX, Wifi } from '@lucide/svelte';
     import type { Snippet } from 'svelte';
     import { Button, buttonVariants } from '@/components/ui/button';
     import { Separator } from '@/components/ui/separator';
@@ -79,6 +79,15 @@
                             <Trophy class="size-4" aria-hidden="true" />
                             <span class="hidden sm:inline">Stats</span>
                         </Link>
+                        {#if player.role === 'admin'}
+                            <Link
+                                href="/admin/players"
+                                class={buttonVariants({ variant: 'ghost', size: 'sm' })}
+                            >
+                                <Shield class="size-4" aria-hidden="true" />
+                                <span class="hidden sm:inline">Admin</span>
+                            </Link>
+                        {/if}
                         <Link
                             href={`/players/${player.id}`}
                             class="bg-secondary text-secondary-foreground hover:bg-secondary/80 inline-flex max-w-36 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors sm:max-w-48 sm:text-sm"

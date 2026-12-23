@@ -125,7 +125,15 @@
                         <User class="size-6" aria-hidden="true" />
                     </span>
                     <div class="flex flex-col gap-0.5">
-                        <Badge variant="secondary" class="w-fit text-[11px]">Player Profile</Badge>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="secondary" class="w-fit text-[11px]">Player Profile</Badge>
+                            {#if profile.role === 'admin'}
+                                <Badge variant="outline" class="w-fit text-[11px]">Admin</Badge>
+                            {/if}
+                            {#if profile.isBanned}
+                                <Badge variant="destructive" class="w-fit text-[11px]">Banned</Badge>
+                            {/if}
+                        </div>
                         <h1 class="font-serif text-3xl tracking-tight sm:text-4xl">{profile.username}</h1>
                     </div>
                 </div>

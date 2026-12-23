@@ -161,3 +161,39 @@ async fn room_presence_and_private_channels_authorize_only_members() -> laravel:
 
     Ok(())
 }
+
+#[laravel::test]
+async fn banned_players_cannot_authorize_any_broadcast_channels() -> laravel::Result<()> {
+    let app = reverb_app();
+    let (banned, room) = app
+        .scope(async || {
+            let banned = Player::factory().banned().create().await?;
+            let room = Room::factory().for_(Room::host, &banned).create().await?;
+            create!(RoomMembership {
+                room_id: room.id,
+                player_id: banned.id,
+                role: RoomMembershipRole::Seated,
+                joined_at: laravel::now().timestamp(),
+            })
+            .await?;
+            Ok::<_, laravel::Error>((banned, room))
+        })
+        .await?;
+
+    let channels = [
+        format!("private-players.{}", banned.id),
+        format!("presence-rooms.{}", room.code),
+        format!("private-rooms.{}", room.code),
+        format!("private-rooms.{}.players.{}", room.code, banned.id),
+    ];
+
+    for channel_name in channels {
+        app.post("/broadcasting/auth")
+            .acting_as(&banned)
+            .json(json!({ "socket_id": "1234.5678", "channel_name": channel_name }))
+            .await
+            .assert_forbidden();
+    }
+
+    Ok(())
+}

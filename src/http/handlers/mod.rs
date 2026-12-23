@@ -1,3 +1,5 @@
+pub mod admin_player_bans;
+pub mod admin_players;
 pub mod players;
 pub mod pusoy_dos;
 pub mod registrations;

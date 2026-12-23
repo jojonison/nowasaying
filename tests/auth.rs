@@ -42,6 +42,8 @@ async fn players_can_register_with_username_and_password(app: Application) -> la
         .scope("auth.player", |p| {
             p.equals("id", player.id)
                 .equals("username", "alice_one")
+                .equals("role", "player")
+                .equals("isBanned", false)
                 .missing("password")
                 .missing("remember_token")
                 .missing("email")
@@ -105,7 +107,10 @@ async fn players_can_log_in_case_insensitively(app: Application) -> laravel::Res
         .assert_ok()
         .assert_inertia()
         .scope("auth.player", |p| {
-            p.equals("id", player.id).equals("username", "bob_dealer")
+            p.equals("id", player.id)
+                .equals("username", "bob_dealer")
+                .equals("role", "player")
+                .equals("isBanned", false)
         });
 
     Ok(())
@@ -160,6 +165,55 @@ async fn signed_in_players_are_redirected_away_from_guest_pages(app: Application
     app.get("/login").acting_as(&player).await.assert_redirect_to("/");
 
     app.get("/register").acting_as(&player).await.assert_redirect_to("/");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn banned_players_cannot_log_in_and_see_ban_reason(app: Application) -> laravel::Result<()> {
+    create!(Player::factory().banned_with_reason("Cheating in Wordy") {
+        username: "banned_user",
+        password: "password123",
+    })
+    .await?;
+
+    app.post("/login")
+        .from("/login")
+        .form([("username", "banned_user"), ("password", "password123")])
+        .await
+        .assert_redirect_to("/login")
+        .assert_redirect_back_with_errors(&["username"])
+        .assert_guest();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn signed_in_player_banned_mid_session_is_logged_out_on_next_request(app: Application) -> laravel::Result<()> {
+    let player = create!(Player::factory() {
+        username: "mid_session",
+        password: "password123",
+    })
+    .await?;
+
+    let login_res = app
+        .post("/login")
+        .form([("username", "mid_session"), ("password", "password123")])
+        .await;
+    login_res.assert_redirect_to("/").assert_authenticated_as(&player);
+
+    let mut reloaded = Player::find_or_fail(player.id).await?;
+    laravel::model::update!(reloaded {
+        banned_at: Some(laravel::now()),
+        ban_reason: Some("Rule violation".to_owned()),
+    })
+    .await?;
+
+    app.get("/")
+        .with_cookies_from(&login_res)
+        .await
+        .assert_redirect_to("/login")
+        .assert_guest();
 
     Ok(())
 }

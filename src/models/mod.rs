@@ -7,7 +7,7 @@ mod tongits_record;
 mod wordy_submission;
 
 pub use game_match::{GameMatch, MatchStatus, Seat, SeatOutcome, SeatStatus};
-pub use player::{Player, PlayerFactory, PlayerSummary};
+pub use player::{Player, PlayerFactory, PlayerPolicy, PlayerRole, PlayerSummary};
 pub use pusoy_dos_hand::PusoyDosHand;
 pub use room::{
     EndMode, FlushTiebreak, GameKind, PusoyDosSettings, Room, RoomFactory, RoomMembership, RoomMembershipRole,

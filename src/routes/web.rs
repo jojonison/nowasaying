@@ -2,9 +2,10 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    players, pusoy_dos, registrations, room_matches, room_memberships, room_messages, room_settings, rooms,
-    seat_overrides, sessions, stats, tongits, welcome, wordy,
+    admin_player_bans, admin_players, players, pusoy_dos, registrations, room_matches, room_memberships, room_messages,
+    room_settings, rooms, seat_overrides, sessions, stats, tongits, welcome, wordy,
 };
+use crate::http::middleware::ensure_admin::ensure_admin;
 
 pub fn routes(route: &mut Router) {
     route.get("/", welcome::show);
@@ -52,6 +53,16 @@ pub fn routes(route: &mut Router) {
         route.post("/rooms/{code}/matches/{match}/wordy/sync", wordy::sync);
         route.post("/rooms/{code}/seats/{seat}/skip", seat_overrides::skip);
         route.post("/rooms/{code}/seats/{seat}/forfeit", seat_overrides::forfeit);
+
+        route.prefix("/admin").middleware(ensure_admin).group(|route| {
+            route.get("/players", admin_players::index);
+            route.get("/players/create", admin_players::create);
+            route.post("/players", admin_players::store);
+            route.get("/players/{player}/edit", admin_players::edit);
+            route.patch("/players/{player}", admin_players::update);
+            route.post("/players/{player}/ban", admin_player_bans::store);
+            route.delete("/players/{player}/ban", admin_player_bans::destroy);
+        });
     });
 
     route.fallback(async || laravel::abort(404));
